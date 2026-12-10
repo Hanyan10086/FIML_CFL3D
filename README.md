@@ -36,20 +36,25 @@ FIML/
 
 1. 把整个 `FIML` 文件夹放到虚拟机的 `~/FIML`。
 
-2. 在 `~/FIML/cases/CBFS/template/` 里放 4 个文件：
+2. 在 `~/FIML/cases/CBFS/template/` 里放下面的文件（`restart.bin` 只有续算时需要）：
 
    | 文件 | 说明 |
    |---|---|
-   | `cbfs_L2_medium.inp` | 跑基线用的 inp，确认三处：关键字段（`>` 和 `<` 之间）有一行 `ifiml 1`；`IREST` 是 1；`MSEQ` 是 1。`NCYC` 写多少都行，脚本会改 |
+   | `cbfs_L2_medium.inp` | 跑基线用的 inp，确认两处：关键字段（`>` 和 `<` 之间）有一行 `ifiml 1`；`MSEQ` 是 1。`NCYC` 和 `IREST` 写多少都行，脚本会按 `case.yaml` 改 |
    | `cbfs_L2_medium.x` | 网格 |
    | `bc2008_L2_medium.data` | 入口边界 2008 的数据文件 |
-   | `restart.bin` | 基线 SST-2003 收敛后的重启文件 |
+   | `restart.bin` | 基线 SST-2003 收敛后的重启文件（`run.restart: true` 时才需要） |
 
    不要把 `bayes.dat` 放进模板目录（放进去 CFL3D 就会用里面的常数）。
 
 3. 打开 `cases/CBFS/case.yaml`，把 `run.command` 里的路径改成虚拟机上
    带 beta 补丁的 `cfl3d_seq` 的实际位置，例如
    `"/home/xxx/CFL3D/build/cfl/seq/cfl3d_seq < {inp}"`。
+   再选启动方式 `run.restart`：
+   - `true`（默认）续算：每个样本从 `restart.bin` 开始，样本 inp 写 `IREST = 1`，
+     `ncyc` 是重启之后再算的步数；
+   - `false` 冷启动：每个样本从头算，样本 inp 写 `IREST = 0`，不需要 `restart.bin`，
+     `ncyc` 是总步数（CBFS 基线约 24000 步收敛）。
 
 4. Python 需要 numpy、pyyaml、matplotlib（虚拟机上都已装好）。
    在 `~/FIML` 下运行脚本，不需要设置 PYTHONPATH。
@@ -67,7 +72,8 @@ python3 tools/test_one_sample.py cases/CBFS/case.yaml                  # 正式�
 需要看的：
 
 - 两个样本都显示 `OK`，`beta (CFL3D)` 一行的 min/max 与准备时打印的一致；
-- `beta = 1 control` 一行：残差应停在基线收敛的水平（不应升高一个量级以上）；
+- `beta = 1 control` 一行：续算时残差应停在基线收敛的水平（不应升高一个量级以上）；
+  冷启动时只打印最后的残差，应接近基线收敛的水平；
 - `u(beta_rand) - u(beta_one)` 的最大差值不为零，图里差值集中在 beta 偏离 1 的地方。
 
 ## 测试二：重启步数
@@ -77,6 +83,7 @@ python3 tools/test_restart_steps.py cases/CBFS/case.yaml
 python3 tools/test_restart_steps.py cases/CBFS/case.yaml --metric-box 0 6 0 2   # 只在分离区附近算误差
 ```
 
+这个测试只用于续算（`run.restart: true`），冷启动时脚本直接退出。
 同一个随机 beta 分别迭代 500、1000、2000、4000、6000、8000 步，外加一个
 beta=1 的对照（200 步），最多 6 个同时运行。输出在 `runs/CBFS_restart_steps/`：
 屏幕上的 `e(n)` 表和 `restart_steps.png`。`e(n)` 是 beta 引起的速度变化里

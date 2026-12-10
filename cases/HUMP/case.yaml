@@ -5,13 +5,17 @@ name: HUMP
 
 template:
   dir: template
-  # 模板 inp：在原来的 hump.inp 关键字段里加一行 "ifiml 1"，IREST 改成 1
+  # 模板 inp：在原来的 hump.inp 关键字段里加一行 "ifiml 1"
+  # （IREST 不用改，按下面的 run.restart 自动设）
   inp: hump.inp
   # 驼峰入口用 2009 边界条件，没有额外的数据文件
   extra_files: []
 
 run:
   command: "/home/YOUR_NAME/CFL3D/bin/cfl3d_seq < {inp}"
+  # true 续算（IREST = 1，模板里要有重启文件）；false 冷启动（IREST = 0）
+  restart: true
+  # 续算时是重启后的步数，冷启动时是总步数
   ncyc: 2000
   max_parallel: 6
   timeout_min: 120

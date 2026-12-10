@@ -52,6 +52,12 @@ class Case(object):
             self.extra_files = [str(s) for s in (tpl.get('extra_files') or [])]
             run = cfg['run']
             self.command = str(run['command'])
+            # restart: true  每个样本从模板里的基线重启文件续算（IREST = 1）
+            #          false 每个样本冷启动（IREST = 0），不需要重启文件
+            self.restart = run.get('restart', True)
+            if not isinstance(self.restart, bool):
+                raise CaseError('%s: run.restart must be true or false, got %r'
+                                % (self.yaml_path, self.restart))
             self.ncyc = int(run['ncyc'])
             self.max_parallel = int(run.get('max_parallel', 1))
             tmin = float(run.get('timeout_min', 0) or 0)
@@ -80,9 +86,7 @@ class Case(object):
         bad = []
         if inp.keywords.get('ifiml') != '1':
             bad.append('the template inp has no keyword line "ifiml 1"')
-        if inp.irest != 1:
-            bad.append('IREST = %d in the template inp; it must be 1 (every '
-                       'sample restarts from the baseline)' % inp.irest)
+        # 模板里的 IREST 写多少都行：写样本的 inp 时按 run.restart 改成 1 或 0
         if inp.mseq != 1:
             bad.append('MSEQ = %d in the template inp; it must be 1'
                        % inp.mseq)
@@ -98,7 +102,9 @@ class Case(object):
         if inp.files['plt3dq'] == '' or inp.nplot3d == 0:
             bad.append('the template inp writes no PLOT3D output '
                        '(NPLOT3D = 0)')
-        names = [inp.files['grid'], inp.files['restrt']] + self.extra_files
+        names = [inp.files['grid']] + self.extra_files
+        if self.restart:                 # 冷启动时不需要重启文件
+            names.append(inp.files['restrt'])
         for name in names:
             if os.path.basename(name) != name:
                 bad.append('"%s": file names in the template must be plain '
@@ -138,6 +144,10 @@ class Case(object):
         return '\n'.join(['case     : %s (%s)' % (self.name, self.yaml_path),
                           'template : %s' % self.template_dir,
                           'command  : %s' % self.command,
+                          'start    : %s' % (
+                              'restart from %s (sample inp gets IREST = 1)'
+                              % self.inp.files['restrt'] if self.restart
+                              else 'cold start (sample inp gets IREST = 0)'),
                           'ncyc = %d, max_parallel = %d, timeout = %s'
                           % (self.ncyc, self.max_parallel,
                              'none' if self.timeout is None

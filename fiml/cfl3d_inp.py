@@ -175,30 +175,62 @@ class Cfl3dInput(object):
         return numbers
 
     # ------------------------------------------------------------------
-    # 修改 NCYC 并另存
+    # 修改 NCYC、IREST 并另存
     # ------------------------------------------------------------------
-    def text_with_ncyc(self, ncyc):
-        """返回把 NCYC 改成 ncyc 之后的全文（只支持 MSEQ = 1）"""
-        if self.mseq != 1:
-            raise InpError('%s: MSEQ = %d, but FIML restart runs need MSEQ = 1'
-                           % (self.path, self.mseq))
-        ncyc = int(ncyc)
-        if ncyc < 0:
-            raise InpError('NCYC must be >= 0, got %d' % ncyc)
-        i = self._find('NCYC') + 1                  # NCYC 数据行
-        line = self._lines[i]
+    @staticmethod
+    def _set_token(line, k, value):
+        """把一行数据里第 k 个数（从 0 数）换成 value，其余字符不动。
+
+        新数字右对齐到原来那个数的末尾，所以后面各列的位置不变；
+        原来的换行符（LF 或 CRLF）也保留。
+        """
         body = line.rstrip('\r\n')
-        eol = line[len(body):]                      # 原来的换行符
-        lead, word, rest = re.match(r'(\s*)(\S+)(.*)$', body).groups()
-        # 新数字右对齐到原来第一个数的末尾，后面的列位置不变
-        new_body = ('%d' % ncyc).rjust(len(lead) + len(word)) + rest
+        eol = line[len(body):]
+        spans = [m.span() for m in re.finditer(r'\S+', body)]
+        if k >= len(spans):
+            raise InpError('data line has only %d values: %r'
+                           % (len(spans), body))
+        end = spans[k][1]
+        prev_end = spans[k - 1][1] if k > 0 else 0
+        text = '%d' % value
+        width = end - prev_end                   # 前一个数之后到本数末尾
+        if k > 0 and len(text) >= width:         # 太长时至少留一个空格
+            field = ' ' + text
+        else:
+            field = text.rjust(width)
+        return body[:prev_end] + field + body[end:] + eol
+
+    def text_with(self, ncyc=None, irest=None):
+        """返回改了 NCYC 和/或 IREST 之后的全文（都不给就是原文）。
+
+        ncyc   NCYC 表数据行第 1 个数（只支持 MSEQ = 1）
+        irest  DT 表数据行第 2 个数：0 = 冷启动，1 = 从重启文件续算
+        """
         lines = list(self._lines)
-        lines[i] = new_body + eol
+        if ncyc is not None:
+            if self.mseq != 1:
+                raise InpError('%s: MSEQ = %d, but FIML runs need MSEQ = 1'
+                               % (self.path, self.mseq))
+            ncyc = int(ncyc)
+            if ncyc < 0:
+                raise InpError('NCYC must be >= 0, got %d' % ncyc)
+            i = self._find('NCYC') + 1              # NCYC 数据行
+            lines[i] = self._set_token(lines[i], 0, ncyc)
+        if irest is not None:
+            irest = int(irest)
+            if irest not in (0, 1):
+                raise InpError('IREST must be 0 or 1, got %d' % irest)
+            i = self._find('DT') + 1                # DT IREST ... 数据行
+            lines[i] = self._set_token(lines[i], 1, irest)
         return ''.join(lines)
 
-    def write(self, path, ncyc=None):
-        """另存为 path；给了 ncyc 就同时改 NCYC"""
-        text = self.text if ncyc is None else self.text_with_ncyc(ncyc)
+    def text_with_ncyc(self, ncyc):
+        """只改 NCYC（旧名字，保留给已有代码用）"""
+        return self.text_with(ncyc=ncyc)
+
+    def write(self, path, ncyc=None, irest=None):
+        """另存为 path；给了 ncyc / irest 就同时改 NCYC / IREST"""
+        text = self.text_with(ncyc=ncyc, irest=irest)
         with io.open(path, 'w', encoding='latin-1', newline='') as f:
             f.write(text)
 

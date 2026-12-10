@@ -2,10 +2,11 @@
 """准备样本目录、并行运行 CFL3D、检查每次运行是否正常。
 
 一个样本目录里有：
-  <inp>              模板 inp 的拷贝，只改了 NCYC
+  <inp>              模板 inp 的拷贝，只改了 NCYC 和 IREST
   fiml_beta.dat      这个样本的 beta 场
-  restart.bin        基线重启文件的拷贝（CFL3D 结束时会覆盖它，所以每个
-                     样本一份，不能用链接）
+  restart.bin        续算（run.restart: true）时是基线重启文件的拷贝
+                     （CFL3D 结束时会覆盖它，所以每个样本一份，不能用链接）；
+                     冷启动时准备阶段没有这个文件，由 CFL3D 运行结束时新建
   网格和 extra_files  指向模板目录的符号链接（CFL3D 只读它们）
   fiml_sample.json   准备时记下的信息（NCYC、beta 的 min/max 等），检查时用
   run.log            CFL3D 的屏幕输出（stdout 和 stderr）
@@ -69,20 +70,22 @@ def prepare_sample(case, sample_dir, beta, ncyc=None):
 
     inp = case.inp
     tdir = case.template_dir
-    # 1) inp：模板的拷贝，只改 NCYC
-    inp.write(os.path.join(sample_dir, case.inp_name), ncyc=ncyc)
+    # 1) inp：模板的拷贝，只改 NCYC 和 IREST（续算 1，冷启动 0）
+    irest = 1 if case.restart else 0
+    inp.write(os.path.join(sample_dir, case.inp_name), ncyc=ncyc, irest=irest)
     # 2) 只读的输入：链接到模板目录
     for name in [inp.files['grid']] + case.extra_files:
         _link_or_copy(os.path.join(tdir, name), os.path.join(sample_dir, name))
-    # 3) 重启文件：复制
-    shutil.copyfile(os.path.join(tdir, inp.files['restrt']),
-                    os.path.join(sample_dir, inp.files['restrt']))
+    # 3) 重启文件：只有续算时才复制（冷启动时 CFL3D 只往里写，不读）
+    if case.restart:
+        shutil.copyfile(os.path.join(tdir, inp.files['restrt']),
+                        os.path.join(sample_dir, inp.files['restrt']))
     # 4) beta 场
     stats = beta_io.write_beta(os.path.join(sample_dir, beta_io.BETA_FILE),
                                case.grid, beta)
     # 5) 记下准备时的信息
     info = {'case': case.name, 'inp': case.inp_name, 'ncyc': ncyc,
-            'beta': stats, 'prepared': time.time()}
+            'irest': irest, 'beta': stats, 'prepared': time.time()}
     with open(os.path.join(sample_dir, SAMPLE_INFO), 'w') as f:
         json.dump(info, f, indent=1)
     return info
@@ -265,6 +268,7 @@ def check_run(case, sample_dir):
                         % SAMPLE_INFO)
         return r
     ncyc = int(sample['ncyc'])
+    irest = int(sample.get('irest', 1))   # 旧版准备的目录没有这一项，都是续算
     expect = sample['beta']
 
     t0 = None
@@ -346,9 +350,11 @@ def check_run(case, sample_dir):
                                 % (bad, ncyc))
             else:
                 start = h['logres'][n - ncyc - 1] if n > ncyc else new[0]
-                r.info['log10(res)'] = ('%.3f at restart -> %.3f at the end '
-                                        '(max %.3f)' % (start, new[-1],
-                                                        new.max()))
+                r.info['log10(res)'] = ('%.3f at %s -> %.3f at the end '
+                                        '(max %.3f)' % (
+                                            start,
+                                            'restart' if irest else 'step 1',
+                                            new[-1], new.max()))
         if t0 is not None and os.path.getmtime(res_path) < t0 - 2.0:
             r.errors.append('%s is older than the run' % files['residual'])
 
