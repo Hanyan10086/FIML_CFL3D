@@ -247,6 +247,10 @@ class Observations(object):
     def model_values(self, case, sample_dir):
         """读一个样本目录里的 plot3dq.bin，返回观测点上的模型值 H(x)"""
         from .solution import Solution
+        for name in (case.inp.files['plt3dg'], case.inp.files['plt3dq']):
+            if not os.path.isfile(os.path.join(sample_dir, name)):
+                raise ObsError('%s not found in %s (is this a finished CFL3D '
+                               'run directory?)' % (name, sample_dir))
         sol = Solution(sample_dir, case.inp.files['plt3dg'],
                        case.inp.files['plt3dq'], two_d=case.grid.i2d)
         sol.check_grid(case.grid)
