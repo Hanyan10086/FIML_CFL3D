@@ -327,6 +327,7 @@ class Inversion(object):
         start = ('restart from the template (IREST = 1)' if case.restart
                  else 'cold start (IREST = 0)')
         info = {'W_sha1': sha1(self.path(k, W_FILE)), 'ncyc': case.ncyc,
+                'ncyc_total': case.inp.total_cycles(case.ncyc),
                 'start': start, 'beta': stats}
         with open(self.path(k, PREPARED), 'w') as f:
             json.dump(info, f, indent=1)

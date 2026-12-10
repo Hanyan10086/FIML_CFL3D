@@ -49,7 +49,7 @@ FIML/
 
    | 文件 | 说明 |
    |---|---|
-   | `cbfs_L2_medium.inp` | 跑基线用的 inp，确认两处：关键字段（`>` 和 `<` 之间）有一行 `ifiml 1`；`MSEQ` 是 1。`NCYC` 和 `IREST` 写多少都行，脚本会按 `case.yaml` 改 |
+   | `cbfs_L2_medium.inp` | 跑基线用的 inp，确认两处：关键字段（`>` 和 `<` 之间）有一行 `ifiml 1`；续算时 `MSEQ` 必须是 1，冷启动可以用网格序列（`MSEQ` > 1）。最细一级的 `NCYC` 和 `IREST` 写多少都行，脚本会按 `case.yaml` 改 |
    | `cbfs_L2_medium.x` | 网格 |
    | `bc2008_L2_medium.data` | 入口边界 2008 的数据文件 |
    | `restart.bin` | 基线 SST-2003 收敛后的重启文件（`run.restart: true` 时才需要） |
@@ -63,7 +63,10 @@ FIML/
    - `true`（默认）续算：每个样本从 `restart.bin` 开始，样本 inp 写 `IREST = 1`，
      `ncyc` 是重启之后再算的步数；
    - `false` 冷启动：每个样本从头算，样本 inp 写 `IREST = 0`，不需要 `restart.bin`，
-     `ncyc` 是总步数（CBFS 基线约 24000 步收敛）。
+     `ncyc` 是从头算的步数（CBFS 基线约 24000 步收敛）。冷启动可以用网格序列
+     （inp 里 `MSEQ` > 1）：这时 `ncyc` 只是最细一级的步数（NCYC 表最后一行），
+     粗网格那几行按模板保留。例如模板 NCYC 是 2000/2000/20000，就写 `ncyc: 20000`。
+     粗网格阶段 beta 不起作用（等于 1），只在最细网格上修正。
 
 4. Python 需要 numpy、pyyaml、matplotlib（虚拟机上都已装好）。
    在 `~/FIML` 下运行脚本，不需要设置 PYTHONPATH。

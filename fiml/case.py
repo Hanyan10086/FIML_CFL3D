@@ -31,7 +31,9 @@ class Case(object):
       extra_files    其它只读输入文件（如 bc2008 的数据文件）
       command        运行 CFL3D 的命令（{inp} 会换成 inp 文件名）
       restart        True：样本从基线重启文件续算；False：冷启动
-      ncyc           每个样本的迭代步数（续算时是重启后的步数，冷启动时是总步数）
+      ncyc           每个样本在最细网格上的迭代步数（续算时是重启后的步数；
+                     冷启动时是从头算的步数，MSEQ > 1 时只是最细一级的
+                     NCYC，粗网格几级的步数按模板 inp 原样保留）
       max_parallel   同时运行的 CFL3D 个数
       timeout        单个样本的最长运行时间（秒），None 表示不限
       function_vars  plot3dq.bin 里变量名 -> 编号，如 {'u': 17}
@@ -90,9 +92,12 @@ class Case(object):
         if inp.keywords.get('ifiml') != '1':
             bad.append('the template inp has no keyword line "ifiml 1"')
         # 模板里的 IREST 写多少都行：写样本的 inp 时按 run.restart 改成 1 或 0
-        if inp.mseq != 1:
-            bad.append('MSEQ = %d in the template inp; it must be 1'
-                       % inp.mseq)
+        # 网格序列（MSEQ > 1，先粗网格后细网格）只用于冷启动；续算时
+        # 重启文件是最细网格上的解，要求 MSEQ = 1
+        if inp.mseq != 1 and self.restart:
+            bad.append('MSEQ = %d in the template inp: mesh sequencing is '
+                       'only for cold starts (run.restart: false); a restart '
+                       'needs MSEQ = 1' % inp.mseq)
         for g, iv in enumerate(inp.ivisc):
             if iv[1] != 7 or iv[2] != 7:
                 bad.append('grid %d has IVISC(J,K) = %s; ifiml works only '
@@ -151,8 +156,13 @@ class Case(object):
                               'restart from %s (sample inp gets IREST = 1)'
                               % self.inp.files['restrt'] if self.restart
                               else 'cold start (sample inp gets IREST = 0)'),
-                          'ncyc = %d, max_parallel = %d, timeout = %s'
-                          % (self.ncyc, self.max_parallel,
+                          'ncyc = %d%s, max_parallel = %d, timeout = %s'
+                          % (self.ncyc, '' if self.inp.mseq == 1 else
+                             ' on the finest level (coarser levels keep '
+                             'NCYC = %s from the template, %d in total)'
+                             % (self.inp.ncyc[:-1],
+                                self.inp.total_cycles(self.ncyc)),
+                             self.max_parallel,
                              'none' if self.timeout is None
                              else '%.0f s' % self.timeout),
                           self.inp.summary()])

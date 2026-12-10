@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""解析 CFL3D 输入文件（.inp），并能只改 NCYC 后另存。
+"""解析 CFL3D 输入文件（.inp），并能改 NCYC、IREST 后另存。
 
 这里只取 FIML 用得到的量，不是完整的 CFL3D 输入解析器：
   - 第 2-14 行的 13 个文件名（CFL3D main.F 第 510-522 行按固定顺序读）
@@ -9,9 +9,10 @@
 表的位置靠表头行的第一个词找（例如第一个词是 NCYC 的行），数据在表头
 的下一行（每个网格一行的表就是下面几行），按列的位置取值。
 
-修改只有一种：改 NCYC。只替换 NCYC 数据行的第一个数，其它字符一律
-原样保留（包括 Windows 的 CRLF 换行），所以模板 inp 可以直接从 Windows
-拷过来用。
+修改只有两种：改最细一级的 NCYC（NCYC 表的最后一行；网格序列 MSEQ > 1
+时前面几行是粗网格的步数，原样保留），改 IREST（DT 表数据行的第 2 个数）。
+只替换这两个数，其它字符一律原样保留（包括 Windows 的 CRLF 换行），
+所以模板 inp 可以直接从 Windows 拷过来用。
 """
 
 import io
@@ -203,18 +204,17 @@ class Cfl3dInput(object):
     def text_with(self, ncyc=None, irest=None):
         """返回改了 NCYC 和/或 IREST 之后的全文（都不给就是原文）。
 
-        ncyc   NCYC 表数据行第 1 个数（只支持 MSEQ = 1）
+        ncyc   最细一级的 NCYC：NCYC 表最后一行（第 MSEQ 行）的第 1 个数。
+               CFL3D 按从粗到细的顺序读这几行（global.F 第 3495 行），
+               MSEQ = 1 时就是唯一的一行；粗网格的几行不改
         irest  DT 表数据行第 2 个数：0 = 冷启动，1 = 从重启文件续算
         """
         lines = list(self._lines)
         if ncyc is not None:
-            if self.mseq != 1:
-                raise InpError('%s: MSEQ = %d, but FIML runs need MSEQ = 1'
-                               % (self.path, self.mseq))
             ncyc = int(ncyc)
-            if ncyc < 0:
-                raise InpError('NCYC must be >= 0, got %d' % ncyc)
-            i = self._find('NCYC') + 1              # NCYC 数据行
+            if ncyc < 1:
+                raise InpError('NCYC must be >= 1, got %d' % ncyc)
+            i = self._find('NCYC') + self.mseq      # 最后一行 = 最细一级
             lines[i] = self._set_token(lines[i], 0, ncyc)
         if irest is not None:
             irest = int(irest)
@@ -223,6 +223,11 @@ class Cfl3dInput(object):
             i = self._find('DT') + 1                # DT IREST ... 数据行
             lines[i] = self._set_token(lines[i], 1, irest)
         return ''.join(lines)
+
+    def total_cycles(self, ncyc_fine):
+        """最细一级改成 ncyc_fine 后，各级 NCYC 之和（CFL3D 一共迭代的步数，
+        也是 cfl3d.res 里新增的行数）"""
+        return sum(self.ncyc[:-1]) + int(ncyc_fine)
 
     def text_with_ncyc(self, ncyc):
         """只改 NCYC（旧名字，保留给已有代码用）"""
