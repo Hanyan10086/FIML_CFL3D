@@ -59,8 +59,10 @@ def cmd_init(inv, args):
 def cmd_prepare(inv, args):
     k = args.iter
     info = inv.prepare(k, force=args.force)
-    print('iteration %d: %d samples prepared, NCYC = %d, %s'
-          % (k, len(info['beta']), info['ncyc'], info['start']))
+    print('iteration %d: %d samples prepared, NCYC = %d on the finest level '
+          '(%d iterations in total), %s'
+          % (k, len(info['beta']), info['ncyc'], info['ncyc_total'],
+             info['start']))
     for s, b in enumerate(info['beta']):
         print('  sample_%-4d beta min %.4f  max %.4f' % (s + 1, b['bmin'],
                                                           b['bmax']))

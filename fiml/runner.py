@@ -2,7 +2,7 @@
 """准备样本目录、并行运行 CFL3D、检查每次运行是否正常。
 
 一个样本目录里有：
-  <inp>              模板 inp 的拷贝，只改了 NCYC 和 IREST
+  <inp>              模板 inp 的拷贝，只改了最细一级的 NCYC 和 IREST
   fiml_beta.dat      这个样本的 beta 场
   restart.bin        续算（run.restart: true）时是基线重启文件的拷贝
                      （CFL3D 结束时会覆盖它，所以每个样本一份，不能用链接）；
@@ -55,7 +55,8 @@ def prepare_sample(case, sample_dir, beta, ncyc=None):
                 准备过的样本目录）就整个删掉重建；否则只要不是空目录就报错，
                 以免误删别的东西
     beta        长度为 case.grid.ncell 的 beta 场（统一单元顺序）
-    ncyc        迭代步数，默认用 case.ncyc
+    ncyc        最细一级的迭代步数，默认用 case.ncyc（MSEQ > 1 时粗网格
+                几级的步数按模板原样保留）
     """
     ncyc = case.ncyc if ncyc is None else int(ncyc)
     sample_dir = os.path.abspath(sample_dir)
@@ -85,6 +86,7 @@ def prepare_sample(case, sample_dir, beta, ncyc=None):
                                case.grid, beta)
     # 5) 记下准备时的信息
     info = {'case': case.name, 'inp': case.inp_name, 'ncyc': ncyc,
+            'ncyc_total': inp.total_cycles(ncyc),
             'irest': irest, 'beta': stats, 'prepared': time.time()}
     with open(os.path.join(sample_dir, SAMPLE_INFO), 'w') as f:
         json.dump(info, f, indent=1)
@@ -267,7 +269,8 @@ def check_run(case, sample_dir):
         r.errors.append('no readable %s: not a prepared sample directory'
                         % SAMPLE_INFO)
         return r
-    ncyc = int(sample['ncyc'])
+    # 这次运行一共迭代的步数（各级 NCYC 之和）；旧版准备的目录没有这一项
+    ncyc = int(sample.get('ncyc_total', sample['ncyc']))
     irest = int(sample.get('irest', 1))   # 旧版准备的目录没有这一项，都是续算
     expect = sample['beta']
 
@@ -340,8 +343,8 @@ def check_run(case, sample_dir):
         r.info['iterations'] = '%d in %s (last %d are new)' % (
             n, files['residual'], ncyc)
         if n < ncyc:
-            r.errors.append('%s has only %d iterations, NCYC = %d'
-                            % (files['residual'], n, ncyc))
+            r.errors.append('%s has only %d iterations, expected at least '
+                            '%d' % (files['residual'], n, ncyc))
         elif ncyc > 0:
             new = h['logres'][n - ncyc:]
             bad = np.sum(~np.isfinite(new))
