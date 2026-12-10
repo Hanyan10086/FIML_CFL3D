@@ -17,9 +17,6 @@ run:
   restart: true
   # 续算时是重启后的步数，冷启动时是总步数
   ncyc: 2000
-  # 反演第 1 轮起从上一轮同一样本的结果接着算（见 cases/CBFS/case.yaml）
-  warm_start: true
-  ncyc_warm: 2000
   max_parallel: 6
   timeout_min: 120
 

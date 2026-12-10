@@ -32,8 +32,6 @@ class Case(object):
       command        运行 CFL3D 的命令（{inp} 会换成 inp 文件名）
       restart        True：样本从基线重启文件续算；False：冷启动
       ncyc           每个样本的迭代步数（续算时是重启后的步数，冷启动时是总步数）
-      warm_start     True：反演第 1 轮起从上一轮同一样本的结果接着算
-      ncyc_warm      warm_start 时第 1 轮起每个样本的迭代步数
       max_parallel   同时运行的 CFL3D 个数
       timeout        单个样本的最长运行时间（秒），None 表示不限
       function_vars  plot3dq.bin 里变量名 -> 编号，如 {'u': 17}
@@ -64,13 +62,6 @@ class Case(object):
                 raise CaseError('%s: run.restart must be true or false, got %r'
                                 % (self.yaml_path, self.restart))
             self.ncyc = int(run['ncyc'])
-            # warm_start: true  反演第 1 轮起，每个样本从上一轮同一个样本的
-            #                   结果接着算（IREST = 1），迭代 ncyc_warm 步
-            self.warm_start = run.get('warm_start', False)
-            if not isinstance(self.warm_start, bool):
-                raise CaseError('%s: run.warm_start must be true or false, '
-                                'got %r' % (self.yaml_path, self.warm_start))
-            self.ncyc_warm = int(run.get('ncyc_warm', self.ncyc))
             self.max_parallel = int(run.get('max_parallel', 1))
             tmin = float(run.get('timeout_min', 0) or 0)
             self.timeout = tmin * 60.0 if tmin > 0 else None
@@ -129,8 +120,6 @@ class Case(object):
                        '"/path/to/cfl3d_seq < {inp}"')
         if self.max_parallel < 1:
             bad.append('run.max_parallel must be >= 1')
-        if self.ncyc < 1 or self.ncyc_warm < 1:
-            bad.append('run.ncyc and run.ncyc_warm must be >= 1')
         if bad:
             raise CaseError('case %s (%s):\n  - %s'
                             % (self.name, self.yaml_path, '\n  - '.join(bad)))
@@ -162,11 +151,6 @@ class Case(object):
                               'restart from %s (sample inp gets IREST = 1)'
                               % self.inp.files['restrt'] if self.restart
                               else 'cold start (sample inp gets IREST = 0)'),
-                          'warm     : %s' % (
-                              'from iteration 1 on, each sample restarts '
-                              'from its own result of the previous '
-                              'iteration, ncyc_warm = %d' % self.ncyc_warm
-                              if self.warm_start else 'no'),
                           'ncyc = %d, max_parallel = %d, timeout = %s'
                           % (self.ncyc, self.max_parallel,
                              'none' if self.timeout is None
