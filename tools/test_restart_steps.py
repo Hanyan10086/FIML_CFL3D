@@ -51,6 +51,13 @@ def main():
     args = ap.parse_args()
 
     case = Case(args.case_yaml)
+    if not case.restart:
+        # 这个测试问的是“续算多少步够”，对照组也只续算 --control-ncyc 步；
+        # 冷启动时这两样都没有意义
+        raise SystemExit('ERROR: %s has run.restart: false (cold start). This '
+                         'test measures how many iterations are needed after '
+                         'a restart; set run.restart: true to use it.'
+                         % case.yaml_path)
     grid = case.grid
     print(case.summary())
     print()

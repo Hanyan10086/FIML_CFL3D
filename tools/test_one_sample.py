@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """第 2 步测试一：用 beta 场跑 CFL3D，检查 Python -> CFL3D -> Python 整条链路。
 
-准备两个样本，同时运行（都从模板里的基线 restart.bin 重启）：
+准备两个样本，同时运行（case.yaml 里 run.restart 为 true 时都从模板里的
+基线 restart.bin 续算，为 false 时都冷启动、从头算）：
   beta_one   beta = 1 的对照：结果应与基线相同，残差应停在基线收敛的水平
   beta_rand  光滑随机 beta 场：检查 CFL3D 读到了 beta、流场有响应
 然后逐项检查两次运行，读出 u，存数据和图。
@@ -35,8 +36,9 @@ def main():
     ap.add_argument('--out', default=None,
                     help='output directory (default runs/<case>_test_one)')
     ap.add_argument('--ncyc', type=int, default=None,
-                    help='iterations after the restart (default: run.ncyc '
-                    'in the case file)')
+                    help='iterations of each run: after the restart, or in '
+                    'total for a cold start (default: run.ncyc in the case '
+                    'file)')
     ap.add_argument('--prepare-only', action='store_true',
                     help='only create the sample directories')
     ap.add_argument('--plot-box', type=float, nargs=4, default=None,
@@ -102,16 +104,21 @@ def main():
               'files in the sample directories.')
         return 1
 
-    # 对照组：残差应停在基线收敛的水平
+    # 对照组：续算时残差应停在基线收敛的水平（冷启动时残差本来就从高处
+    # 往下降，这个检查没有意义，只打印最后的残差）
     h = runner.read_res(os.path.join(dirs[0], case.inp.files['residual']))
     new = h['logres'][-ncyc:]
-    start = h['logres'][-ncyc - 1] if len(h['logres']) > ncyc else new[0]
-    print('\nbeta = 1 control: log10(res) %.3f at restart, max %.3f, end %.3f'
-          % (start, new.max(), new[-1]))
-    if new.max() > start + 1.0:
-        print('  WARNING: the residual of the control run rose by more than '
-              'a factor 10. Is the restart file really the converged '
-              'baseline of this inp?')
+    if case.restart:
+        start = h['logres'][-ncyc - 1] if len(h['logres']) > ncyc else new[0]
+        print('\nbeta = 1 control: log10(res) %.3f at restart, max %.3f, '
+              'end %.3f' % (start, new.max(), new[-1]))
+        if new.max() > start + 1.0:
+            print('  WARNING: the residual of the control run rose by more '
+                  'than a factor 10. Is the restart file really the '
+                  'converged baseline of this inp?')
+    else:
+        print('\nbeta = 1 control (cold start): log10(res) %.3f at the end '
+              'of %d iterations' % (new[-1], ncyc))
 
     # ---- 4. 读 u，比较两个样本 ---------------------------------------------
     iu = case.var_index('u')
@@ -162,8 +169,9 @@ def plot(case, grid, dirs, beta, u, du, ncyc, out, box):
         h = runner.read_res(os.path.join(d, case.inp.files['residual']))
         n0 = max(len(h['it']) - ncyc - 200, 0)      # 带上基线最后 200 步
         ax.plot(h['it'][n0:], h['logres'][n0:], label=name)
-    ax.axvline(h['it'][-ncyc - 1] if len(h['it']) > ncyc else h['it'][0],
-               color='k', ls=':', label='restart')
+    if case.restart:                                 # 冷启动没有重启点
+        ax.axvline(h['it'][-ncyc - 1] if len(h['it']) > ncyc else h['it'][0],
+                   color='k', ls=':', label='restart')
     ax.set_xlabel('iteration')
     ax.set_ylabel('log10(residual)')
     ax.legend()
