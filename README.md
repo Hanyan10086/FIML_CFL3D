@@ -1,7 +1,9 @@
 # FIML 工作目录（CFL3D + DAFI）
 
-第 2 步交付：CFL3D 与 Python 之间的通用接口库 `fiml/`，以及两个测试脚本。
-详细的代码说明（带行号）见 Claude Doc《fiml 库代码导读（第 2 步）》。
+CFL3D 与 Python 之间的通用接口库 `fiml/`，两个测试脚本，建先验（KL 模态）和观测的
+命令，以及 EnKF-MDA 反演的分步命令 `tools/fiml_run.py`。
+第 2 步部分（库的读写、运行、检查）的代码说明见 Claude Doc《fiml 库代码导读（第 2 步）》；
+之后新增的 kl、obs、inversion 还没有写进这份 Doc。
 
 ## 目录结构
 
