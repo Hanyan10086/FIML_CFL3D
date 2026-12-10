@@ -24,3 +24,6 @@ plot3d_function_vars:
   u: 17
   w: 18
   vist3d: 8
+
+# 反演用的 prior（先验）和 observations（观测）两段还没写：驼峰的参考数据
+# 确定以后，照 cases/CBFS/case.yaml 的写法加上。
