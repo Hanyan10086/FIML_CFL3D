@@ -1,0 +1,239 @@
+--- a/source/cfl3d/libs/readkey.F
++++ b/source/cfl3d/libs/readkey.F
+@@ -130,6 +130,9 @@
+      .        a_specialtop_kmax1001,xc_specialtop_kmax1001,
+      .        sig_specialtop_kmax1001,vtp_specialtop_kmax1001
+       common /iupdate/ iupdatemean
++c   --- MODIFIED (FIML beta): switch for the field-inversion
++c       multiplier of the SST omega destruction (see twoeqn.F) ---
++      common /fimlopt/ ifiml
+ c
+       ititr = 0
+       nkey  = 0
+@@ -1032,6 +1035,12 @@
+ c   iupdatemean = 0 forces no mean flow update (turbulence still updated)
+       iupdatemean=1
+       nkey     = nkey + 1
++c   --- MODIFIED (FIML beta) ---
++c   ifiml = 1 multiplies the omega destruction of SST (ivisc=7) by a
++c   cell-wise field beta(x) read from ./fiml_beta.dat (format: see
++c   subroutine rdfiml in twoeqn.F). ifiml = 0 (default): off.
++      ifiml=0
++      nkey     = nkey + 1
+ c
+ c*********************************************
+ c     check for keyword-driven inputs
+@@ -2104,6 +2113,11 @@
+          lc2 = lc2 +1
+          read(inpstr(lc2:lcl),*) iupdatemean
+ c
++c   --- MODIFIED (FIML beta) ---
++      else if (inpstr(lc1:lc2).eq.'ifiml') then
++         lc2 = lc2 +1
++         read(inpstr(lc2:lcl),*) ifiml
++c
+       else
+ c
+          if (iunit11.gt.0) then
+--- a/source/cfl3d/libs/twoeqn.F
++++ b/source/cfl3d/libs/twoeqn.F
+@@ -224,6 +224,11 @@
+ c   fwsav: omega-destruction multiplier f5*f4 per cell (SF and
+ c   curvature corrections), used in the implicit LHS
+        allocatable :: fwsav(:,:,:)
++c   --- MODIFIED (FIML beta): bfiml = cell-wise multiplier beta(x) of
++c       the omega destruction, from ./fiml_beta.dat when ifiml=1;
++c       bfiml = 1 everywhere otherwise ---
++       common /fimlopt/ ifiml
++       allocatable :: bfiml(:,:,:)
+        integer ierr_sfd,isfdiag
+ c   --- MODIFIED (SF field diagnostics v2): sfdiag.dat is read once
+ c       per process; output file name holds the block number ---
+@@ -1061,6 +1066,19 @@
+ c       stays 1 wherever it is not set (no SF / no curvature corr.) ---
+       allocate(fwsav(jdim-1,kdim-1,idim-1))
+       fwsav = 1.0
++c   --- MODIFIED (FIML beta): fill bfiml for this block. Only SST
++c       (ivmx=7) is allowed, because only its implicit LHS uses fwsav.
++c       Blocks that are not in fiml_beta.dat (e.g. the coarser levels
++c       of mesh sequencing) keep bfiml = 1 ---
++      allocate(bfiml(jdim-1,kdim-1,idim-1))
++      bfiml = 1.0
++      if (ifiml .eq. 1) then
++        if (ivmx .ne. 7) then
++          write(11,'(''  ERROR: ifiml=1 is only for SST (ivisc=7)'')')
++          stop 'ifiml=1 needs ivisc=7'
++        end if
++        call rdfiml(nbl,jdim,kdim,idim,bfiml)
++      end if
+       phi=0.
+       if (real(dt) .gt. 0.) then
+         if (abs(ita) .eq. 2) then
+@@ -2963,8 +2981,10 @@
+               end if
+ c   --- MODIFIED: store the destruction multiplier for the implicit
+ c       LHS (d/domega of f5*f4*beta*omega**2 = 2*f5*f4*beta*omega) ---
+-              fwsav(j,k,i)=f5*f4
+-              dw=f5*f4*re*betax*turre(j,k,i,1)**2
++c   --- MODIFIED (FIML beta): beta(x) multiplies the destruction in
++c       the RHS (dw) and, through fwsav, in the implicit LHS ---
++              fwsav(j,k,i)=f5*f4*bfiml(j,k,i)
++              dw=f5*f4*bfiml(j,k,i)*re*betax*turre(j,k,i,1)**2
+ c   --- MODIFIED (calibration v4): cross-diffusion coefficient gam_sst
+ c       (gamfac = gam_sst/sigma_w2; = 1 outside calibration mode) ---
+               rhside(j,k,i,1)=rhside(j,k,i,1)+cutoff*pw-dw
+@@ -5653,6 +5673,7 @@
+ c-----END HARDWIRED OUTPUT SECTION
+ c
+       deallocate(fwsav)
++      deallocate(bfiml)
+       return
+       end
+ c
+@@ -5819,3 +5840,146 @@
+ c
+       return
+       end
++c
++c***********************************************************************
++      subroutine rdfiml(nbl,jdim,kdim,idim,bfiml)
++c***********************************************************************
++c     (FIML beta interface)
++c     Reads ./fiml_beta.dat ONCE per process and keeps all of it; on
++c     every call it copies the values of block nbl into bfiml. A block
++c     that is not in the file keeps bfiml = 1 (this is what happens on
++c     the coarser levels of mesh sequencing, which have other block
++c     numbers). If the block is in the file, its cell counts must
++c     equal jdim-1, kdim-1, idim-1, otherwise the run stops.
++c
++c     File format (ASCII, list-directed, free line breaks):
++c       nblk                         number of blocks in the file
++c       then, for each block:
++c         nb  jc  kc  ic             CFL3D block number (as in
++c                                    cfl3d.out) and its cell counts
++c                                    jdim-1, kdim-1, idim-1
++c         jc*kc*ic values of beta    j fastest, then k, then i
++c     For a 2-D case (idim=2, ic=1) this is the same order as the
++c     PLOT3D files CFL3D writes (j fastest, then k).
++c     Every beta must be > 0 (beta = 1: no correction).
++c     Write exactly jc*kc*ic values per block and start each header on
++c     a new line (a surplus value on the last line of a block would be
++c     skipped without notice; surplus lines after the last block stop
++c     the run).
++c
++c     The values are read as REAL so that list-directed input also
++c     works in the complex (CMPLX) build.
++c     Fortran unit 87 is used (unit 97 is CFL3D's averaged-q file when
++c     iteravg > 0 and must not be re-opened here).
++c***********************************************************************
++c
++#   ifdef CMPLX
++      implicit complex(a-h,o-z)
++#   endif
++      dimension bfiml(jdim-1,kdim-1,idim-1)
++      real, allocatable, save :: bstore(:)
++      real, allocatable :: btmp(:)
++      real bmin,bmax
++      integer, allocatable, save :: nbf(:),jcf(:),kcf(:),icf(:),
++     .                              ioff(:)
++      integer, save :: nblkf
++      integer ierr,n,m,nc,ntot
++      logical, save :: fiml_read = .false.
++c
++      if (.not. fiml_read) then
++        fiml_read = .true.
++        open(unit=87, file='./fiml_beta.dat', status='old',
++     .       iostat=ierr)
++        if (ierr .ne. 0) then
++          write(11,'(''  ERROR: ifiml=1 but ./fiml_beta.dat'',
++     .      '' was not found'')')
++          stop 'fiml_beta.dat not found'
++        end if
++c       pass 1: headers and total size
++        read(87,*,iostat=ierr) nblkf
++        if (ierr .ne. 0 .or. nblkf .lt. 1) then
++          write(11,'(''  ERROR: fiml_beta.dat: bad block count'')')
++          stop 'fiml_beta.dat: bad block count'
++        end if
++        allocate(nbf(nblkf),jcf(nblkf),kcf(nblkf),icf(nblkf),
++     .           ioff(nblkf))
++        ntot = 0
++        do n=1,nblkf
++          read(87,*,iostat=ierr) nbf(n),jcf(n),kcf(n),icf(n)
++          if (ierr .ne. 0) then
++            write(11,'(''  ERROR: fiml_beta.dat: bad header of'',
++     .        '' block entry'',i5)') n
++            stop 'fiml_beta.dat: bad header'
++          end if
++          nc = jcf(n)*kcf(n)*icf(n)
++          ioff(n) = ntot
++          ntot = ntot + nc
++          allocate(btmp(nc))
++          read(87,*,iostat=ierr) (btmp(m),m=1,nc)
++          deallocate(btmp)
++          if (ierr .ne. 0) then
++            write(11,'(''  ERROR: fiml_beta.dat: too few values'',
++     .        '' in block entry'',i5)') n
++            stop 'fiml_beta.dat: too few values'
++          end if
++        enddo
++c       nothing may follow the last block (else the counts are wrong)
++        read(87,*,iostat=ierr) bmin
++        if (ierr .eq. 0) then
++          write(11,'(''  ERROR: fiml_beta.dat: more values than'',
++     .      '' the block headers say'')')
++          stop 'fiml_beta.dat: too many values'
++        end if
++c       pass 2: values
++        allocate(bstore(ntot))
++        rewind(87)
++        read(87,*) nblkf
++        do n=1,nblkf
++          read(87,*) nbf(n),jcf(n),kcf(n),icf(n)
++          nc = jcf(n)*kcf(n)*icf(n)
++          read(87,*) (bstore(ioff(n)+m),m=1,nc)
++        enddo
++        close(87)
++c       every beta must be positive and finite
++        bmin = bstore(1)
++        bmax = bstore(1)
++        do m=1,ntot
++          if (.not. (bstore(m) .gt. 0.0) .or.
++     .        bstore(m) .gt. huge(bmax)) then
++            write(11,'(''  ERROR: fiml_beta.dat: beta must be'',
++     .        '' > 0 and finite, value no.'',i9)') m
++            stop 'fiml_beta.dat: bad beta value'
++          end if
++          bmin = min(bmin,bstore(m))
++          bmax = max(bmax,bstore(m))
++        enddo
++        write(11,'(''  fiml_beta.dat read (ifiml=1):'',i5,
++     .    '' block(s),'',i10,'' values, beta min/max ='',2f10.5)')
++     .    nblkf,ntot,bmin,bmax
++      end if
++c
++c     copy the values of block nbl (if it is in the file)
++      do n=1,nblkf
++        if (nbf(n) .eq. nbl) then
++          if (jcf(n).ne.jdim-1 .or. kcf(n).ne.kdim-1 .or.
++     .        icf(n).ne.idim-1) then
++            write(11,'(''  ERROR: fiml_beta.dat: block'',i5,
++     .        '' has cells'',3i6,'' but the grid has'',3i6)')
++     .        nbl,jcf(n),kcf(n),icf(n),jdim-1,kdim-1,idim-1
++            stop 'fiml_beta.dat: block size mismatch'
++          end if
++          m = ioff(n)
++          do i=1,idim-1
++            do k=1,kdim-1
++              do j=1,jdim-1
++                m = m + 1
++                bfiml(j,k,i) = bstore(m)
++              enddo
++            enddo
++          enddo
++          return
++        end if
++      enddo
++c
++      return
++      end
