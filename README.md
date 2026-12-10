@@ -134,8 +134,9 @@ python3 tools/fiml_run.py auto    cases/CBFS/case.yaml            # 从当前进
 ```
 
 第 1 轮起把 `--iter` 换成 1、2、……；最后一轮（`--iter` 等于 `inversion.iterations`）
-是后验样本，只 prepare、run、observe，不再 analyze。`run.warm_start: true` 时
-第 1 轮起每个样本从上一轮同一样本的结果接着算，迭代 `run.ncyc_warm` 步。
+是后验样本，只 prepare、run、observe，不再 analyze。每一轮的每个样本都是独立的
+新算例（自己的目录 `iter_k/sample_s`），按 `run.restart` 从模板里的基线续算或冷启动，
+不用上一轮的结果。
 
 每一轮目录里的文件：`W.csv`（样本系数）、`beta_samples.png`、`sample_*`（CFL3D 运行
 目录）、`HX.csv`、`observed.json`（每个样本的 J）、`profiles.png`、`analysis.npz`

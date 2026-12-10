@@ -301,9 +301,10 @@ class Inversion(object):
         return w
 
     def prepare(self, k, force=False):
-        """按 iter_k/W.csv 建样本目录。warm_start 且 k >= 1 时，每个样本
-        从上一轮同一个样本的重启文件接着算。
+        """按 iter_k/W.csv 建样本目录 iter_k/sample_1 ... sample_N。
 
+        每一轮的每个样本都是独立的新算例：按 run.restart 从模板里的基线
+        重启文件续算，或冷启动；不用上一轮的结果。
         这一轮已经有跑完的样本或已经 observe 过时，不加 force 就报错，
         免得误删算好的结果；加 force 时先删掉这一轮的 HX.csv 等结果。"""
         case = self.case
@@ -319,27 +320,13 @@ class Inversion(object):
             if os.path.isfile(self.path(k, name)):
                 os.remove(self.path(k, name))
         betas = self.kl_modes().beta(w)                  # (ncell, N)
-        warm = case.warm_start and k >= 1
-        if warm:
-            prev = self.check_runs(k - 1)
-            bad = [s + 1 for s, c in enumerate(prev) if c is None or not c.ok]
-            if bad:
-                raise InversionError('warm start needs every run of '
-                                     'iteration %d to be OK; not OK: samples '
-                                     '%s' % (k - 1, bad))
-        ncyc = case.ncyc_warm if warm else case.ncyc
         stats = []
         for s, d in enumerate(self.sample_dirs(k)):
-            src = None
-            if warm:
-                src = os.path.join(self.sample_dirs(k - 1)[s],
-                                   case.inp.files['restrt'])
-            info = runner.prepare_sample(case, d, betas[:, s], ncyc, src)
+            info = runner.prepare_sample(case, d, betas[:, s], case.ncyc)
             stats.append(info['beta'])
-        start = ('warm start from iteration %d (IREST = 1)' % (k - 1)
-                 if warm else 'restart from the template (IREST = 1)'
-                 if case.restart else 'cold start (IREST = 0)')
-        info = {'W_sha1': sha1(self.path(k, W_FILE)), 'ncyc': ncyc,
+        start = ('restart from the template (IREST = 1)' if case.restart
+                 else 'cold start (IREST = 0)')
+        info = {'W_sha1': sha1(self.path(k, W_FILE)), 'ncyc': case.ncyc,
                 'start': start, 'beta': stats}
         with open(self.path(k, PREPARED), 'w') as f:
             json.dump(info, f, indent=1)
