@@ -17,6 +17,9 @@ run:
   restart: true
   # 续算时是重启后的步数，冷启动时是总步数
   ncyc: 2000
+  # 反演第 1 轮起从上一轮同一样本的结果接着算（见 cases/CBFS/case.yaml）
+  warm_start: true
+  ncyc_warm: 2000
   max_parallel: 6
   timeout_min: 120
 
@@ -25,5 +28,5 @@ plot3d_function_vars:
   w: 18
   vist3d: 8
 
-# 反演用的 prior（先验）和 observations（观测）两段还没写：驼峰的参考数据
-# 确定以后，照 cases/CBFS/case.yaml 的写法加上。
+# 反演用的 prior（先验）、observations（观测）、inversion 三段还没写：
+# 驼峰的参考数据确定以后，照 cases/CBFS/case.yaml 的写法加上。

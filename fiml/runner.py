@@ -47,7 +47,7 @@ def _link_or_copy(src, dst):
         shutil.copyfile(src, dst)
 
 
-def prepare_sample(case, sample_dir, beta, ncyc=None):
+def prepare_sample(case, sample_dir, beta, ncyc=None, restart_from=None):
     """建立一个样本目录，返回写进 fiml_sample.json 的信息（dict）。
 
     case        case.Case 对象
@@ -56,6 +56,8 @@ def prepare_sample(case, sample_dir, beta, ncyc=None):
                 以免误删别的东西
     beta        长度为 case.grid.ncell 的 beta 场（统一单元顺序）
     ncyc        迭代步数，默认用 case.ncyc
+    restart_from  给了就从这个重启文件续算（IREST = 1），不管 run.restart
+                怎么设；反演里“从上一轮同一样本的结果接着算”用它
     """
     ncyc = case.ncyc if ncyc is None else int(ncyc)
     sample_dir = os.path.abspath(sample_dir)
@@ -71,21 +73,26 @@ def prepare_sample(case, sample_dir, beta, ncyc=None):
     inp = case.inp
     tdir = case.template_dir
     # 1) inp：模板的拷贝，只改 NCYC 和 IREST（续算 1，冷启动 0）
-    irest = 1 if case.restart else 0
+    if restart_from is not None and not os.path.isfile(restart_from):
+        raise RunnerError('restart file not found: %s' % restart_from)
+    irest = 1 if (case.restart or restart_from is not None) else 0
     inp.write(os.path.join(sample_dir, case.inp_name), ncyc=ncyc, irest=irest)
     # 2) 只读的输入：链接到模板目录
     for name in [inp.files['grid']] + case.extra_files:
         _link_or_copy(os.path.join(tdir, name), os.path.join(sample_dir, name))
     # 3) 重启文件：只有续算时才复制（冷启动时 CFL3D 只往里写，不读）
-    if case.restart:
-        shutil.copyfile(os.path.join(tdir, inp.files['restrt']),
+    if restart_from is None and case.restart:
+        restart_from = os.path.join(tdir, inp.files['restrt'])
+    if restart_from is not None:
+        shutil.copyfile(restart_from,
                         os.path.join(sample_dir, inp.files['restrt']))
     # 4) beta 场
     stats = beta_io.write_beta(os.path.join(sample_dir, beta_io.BETA_FILE),
                                case.grid, beta)
     # 5) 记下准备时的信息
     info = {'case': case.name, 'inp': case.inp_name, 'ncyc': ncyc,
-            'irest': irest, 'beta': stats, 'prepared': time.time()}
+            'irest': irest, 'restart_from': restart_from, 'beta': stats,
+            'prepared': time.time()}
     with open(os.path.join(sample_dir, SAMPLE_INFO), 'w') as f:
         json.dump(info, f, indent=1)
     return info

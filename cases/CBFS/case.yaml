@@ -28,6 +28,11 @@ run:
   # 每个样本迭代的步数。续算时是重启之后再算的步数；冷启动时是总步数，
   # 要给到基线从头收敛所需的步数（CBFS 基线约 24000 步）
   ncyc: 2000
+  # 反演第 1 轮起是否“接着上一轮算”：true 时第 k 轮的第 s 个样本从第 k-1 轮
+  # 第 s 个样本结束时的重启文件续算（IREST = 1），迭代 ncyc_warm 步；
+  # 第 0 轮仍按上面的 restart 设置。相邻两轮同一样本的 beta 变化小，需要的步数少。
+  warm_start: true
+  ncyc_warm: 2000
   # 同时运行的 CFL3D 个数
   max_parallel: 6
   # 单个样本最长运行时间（分钟），超时就结束它；0 表示不限
@@ -74,3 +79,10 @@ observations:
     # 相对路径相对于本文件所在目录；LES 文件放在别处时写绝对路径
   sigma: 0.05              # 观测误差标准差（绝对值）
   sigma_rel: 0.0           # 再加上相对部分：sigma_n = sqrt(sigma^2 + (sigma_rel*|y_n|)^2)
+
+# EnKF-MDA 反演（tools/fiml_run.py 读这一段）
+inversion:
+  nsamples: 50             # 样本数
+  iterations: 4            # 同化次数 N_a：分析 4 次（每次 alpha = 4），
+                           # 第 0~3 轮各做一次分析，第 4 轮是后验样本
+  seed: 2026               # 先验样本的随机种子；观测扰动每轮用 [seed, 1, k]
