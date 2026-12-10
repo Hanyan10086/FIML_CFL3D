@@ -1,0 +1,10 @@
+# Python
+__pycache__/
+*.pyc
+
+# 测试输出（脚本自动建立，体积大）
+runs/
+
+# 模板目录里的算例文件（网格、重启文件、inp、bc 数据）不放进仓库，只保留说明
+cases/*/template/*
+!cases/*/template/README_template.txt

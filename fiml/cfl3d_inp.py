@@ -1,0 +1,224 @@
+# -*- coding: utf-8 -*-
+"""解析 CFL3D 输入文件（.inp），并能只改 NCYC 后另存。
+
+这里只取 FIML 用得到的量，不是完整的 CFL3D 输入解析器：
+  - 第 2-14 行的 13 个文件名（CFL3D main.F 第 510-522 行按固定顺序读）
+  - 关键字段（第一列为 '>' 的行与第一列为 '<' 的行之间）
+  - 几张表里的数：XMACH 行、DT 行、NGRID 行、每个网格的 NCG 行和
+    IDIM/JDIM/KDIM 行、MSEQ 行、NCYC 行
+表的位置靠表头行的第一个词找（例如第一个词是 NCYC 的行），数据在表头
+的下一行（每个网格一行的表就是下面几行），按列的位置取值。
+
+修改只有一种：改 NCYC。只替换 NCYC 数据行的第一个数，其它字符一律
+原样保留（包括 Windows 的 CRLF 换行），所以模板 inp 可以直接从 Windows
+拷过来用。
+"""
+
+import io
+import re
+
+# CFL3D main.F 第 510-522 行读这 13 个文件名的变量名（顺序固定）。
+# CFL3D 用 '(a60)' 读，所以文件名不能超过 60 个字符。
+IO_FILE_KEYS = ('grid', 'plt3dg', 'plt3dq', 'output', 'residual', 'turbres',
+                'blomx', 'output2', 'printout', 'pplunge', 'ovrlap', 'patch',
+                'restrt')
+
+
+class InpError(Exception):
+    """输入文件读不懂或不符合 FIML 的要求"""
+    pass
+
+
+def _num(text):
+    """把 Fortran 写法的数（可能是 1.0d-3、000、02 这类）转成 float"""
+    return float(text.replace('d', 'e').replace('D', 'e'))
+
+
+def _int(text):
+    return int(round(_num(text)))
+
+
+class Cfl3dInput(object):
+    """一个 CFL3D 输入文件。读入后可用的属性：
+
+      path, text           文件路径和全文（原样）
+      files                13 个文件名，例如 files['grid'], files['restrt']
+      keywords             关键字段，名字小写 -> 值（字符串），如 {'ifiml': '1'}
+      title                标题行
+      xmach, alpha, reue, ialph
+      dt, irest
+      ngrid                带符号：< 0 表示网格文件是 PLOT3D 格式
+      nplot3d, nprint, nwrest, i2d
+      ncg, iem             每个网格一个值的列表
+      ivisc                每个网格一个 (ivisc_i, ivisc_j, ivisc_k)
+      dims                 每个网格一个 (idim, jdim, kdim)（节点数）
+      mseq
+      ncyc                 列表，MSEQ 个数（每个网格序列层一个）
+    """
+
+    def __init__(self, path):
+        self.path = path
+        # latin-1 把每个字节一一对应成一个字符，读进来再写回去字节完全不变；
+        # newline='' 让 Python 不改动换行符（保留 CRLF）
+        with io.open(path, 'r', encoding='latin-1', newline='') as f:
+            self.text = f.read()
+        self._lines = self.text.splitlines(True)          # 每行带换行符
+        self._L = [ln.rstrip('\r\n') for ln in self._lines]
+        self._parse()
+
+    # ------------------------------------------------------------------
+    # 解析
+    # ------------------------------------------------------------------
+    def _parse(self):
+        L = self._L
+        if len(L) < 16:
+            raise InpError('%s: too short for a CFL3D input file' % self.path)
+
+        # 1) 第 1 行是任意标题（如 "I/O FILES"），第 2-14 行是 13 个文件名
+        self.files = {}
+        for n, key in enumerate(IO_FILE_KEYS):
+            self.files[key] = L[1 + n][:60].strip()
+
+        # 2) 关键字段：第 15 行第一列是 '>' 时，到第一列是 '<' 的行为止
+        self.keywords = {}
+        pos = 14
+        if L[pos].startswith('>'):
+            pos += 1
+            while pos < len(L) and not L[pos].startswith('<'):
+                tok = L[pos].split()
+                if tok:
+                    self.keywords[tok[0].lower()] = (tok[1] if len(tok) > 1
+                                                     else '')
+                pos += 1
+            if pos >= len(L):
+                raise InpError('%s: keyword section has no "<" line'
+                               % self.path)
+            pos += 1
+        self.title = L[pos].strip()
+        self._body = pos + 1        # 表格从这一行开始
+
+        # 3) 各张表
+        row = self._rows('XMACH')[0]
+        self.xmach = _num(row[0])
+        self.alpha = _num(row[1])
+        self.reue = _num(row[3])
+        self.ialph = _int(row[5])
+
+        row = self._rows('DT')[0]
+        self.dt = _num(row[0])
+        self.irest = _int(row[1])
+
+        row = self._rows('NGRID')[0]
+        self.ngrid = _int(row[0])
+        self.nplot3d = _int(row[1])
+        self.nprint = _int(row[2])
+        self.nwrest = _int(row[3])
+        self.i2d = _int(row[5])
+        ng = abs(self.ngrid)
+        if ng < 1:
+            raise InpError('%s: NGRID = 0' % self.path)
+
+        rows = self._rows('NCG', ng)
+        self.ncg = [_int(r[0]) for r in rows]
+        self.iem = [_int(r[1]) for r in rows]
+        self.ivisc = [(_int(r[4]), _int(r[5]), _int(r[6])) for r in rows]
+
+        rows = self._rows('IDIM', ng)
+        self.dims = [(_int(r[0]), _int(r[1]), _int(r[2])) for r in rows]
+
+        row = self._rows('MSEQ')[0]
+        self.mseq = _int(row[0])
+
+        rows = self._rows('NCYC', self.mseq)
+        self.ncyc = [_int(r[0]) for r in rows]
+
+    def _find(self, first_word):
+        """找第一个词（不分大小写）等于 first_word 的表头行，返回行号"""
+        for i in range(self._body, len(self._L)):
+            tok = self._L[i].split()
+            if tok and tok[0].upper() == first_word:
+                return i
+        raise InpError('%s: no header line starting with "%s"'
+                       % (self.path, first_word))
+
+    def _rows(self, first_word, nrows=1):
+        """表头行下面 nrows 行的数据（每行切成词的列表）"""
+        i = self._find(first_word)
+        rows = []
+        for n in range(nrows):
+            if i + 1 + n >= len(self._L):
+                raise InpError('%s: table "%s" is cut off'
+                               % (self.path, first_word))
+            tok = self._L[i + 1 + n].split()
+            if not tok:
+                raise InpError('%s: empty data line in table "%s"'
+                               % (self.path, first_word))
+            rows.append(tok)
+        return rows
+
+    # ------------------------------------------------------------------
+    # 由输入推出的量
+    # ------------------------------------------------------------------
+    def block_numbers(self):
+        """每个网格最细层的 CFL3D 块号（写 fiml_beta.dat 的块头要用）。
+
+        CFL3D 的编号规则（global.F 第 1227-1242 行）：每个网格先给最细层
+        编一个号，紧接着给它的 NCG 个粗层编号，然后才轮到下一个网格。
+        例如 CBFS（1 个网格，NCG=2）：块 1 是最细层，块 2、3 是粗层。
+        """
+        numbers = []
+        nbl = 0
+        for g in range(abs(self.ngrid)):
+            nbl += 1
+            numbers.append(nbl)
+            nbl += self.ncg[g]
+        return numbers
+
+    # ------------------------------------------------------------------
+    # 修改 NCYC 并另存
+    # ------------------------------------------------------------------
+    def text_with_ncyc(self, ncyc):
+        """返回把 NCYC 改成 ncyc 之后的全文（只支持 MSEQ = 1）"""
+        if self.mseq != 1:
+            raise InpError('%s: MSEQ = %d, but FIML restart runs need MSEQ = 1'
+                           % (self.path, self.mseq))
+        ncyc = int(ncyc)
+        if ncyc < 0:
+            raise InpError('NCYC must be >= 0, got %d' % ncyc)
+        i = self._find('NCYC') + 1                  # NCYC 数据行
+        line = self._lines[i]
+        body = line.rstrip('\r\n')
+        eol = line[len(body):]                      # 原来的换行符
+        lead, word, rest = re.match(r'(\s*)(\S+)(.*)$', body).groups()
+        # 新数字右对齐到原来第一个数的末尾，后面的列位置不变
+        new_body = ('%d' % ncyc).rjust(len(lead) + len(word)) + rest
+        lines = list(self._lines)
+        lines[i] = new_body + eol
+        return ''.join(lines)
+
+    def write(self, path, ncyc=None):
+        """另存为 path；给了 ncyc 就同时改 NCYC"""
+        text = self.text if ncyc is None else self.text_with_ncyc(ncyc)
+        with io.open(path, 'w', encoding='latin-1', newline='') as f:
+            f.write(text)
+
+    def summary(self):
+        """几行英文摘要（打印用）"""
+        out = ['inp file : %s' % self.path,
+               'title    : %s' % self.title,
+               'grid file: %s (NGRID = %d, %s format)'
+               % (self.files['grid'], self.ngrid,
+                  'PLOT3D' if self.ngrid < 0 else 'CFL3D'),
+               'restart  : %s (IREST = %d)' % (self.files['restrt'],
+                                               self.irest),
+               'keywords : %s' % ', '.join('%s %s' % kv for kv in
+                                           sorted(self.keywords.items())),
+               'XMACH = %g, ALPHA = %g, REUE = %g, IALPH = %d, I2D = %d'
+               % (self.xmach, self.alpha, self.reue, self.ialph, self.i2d),
+               'MSEQ = %d, NCYC = %s' % (self.mseq, self.ncyc)]
+        for g in range(abs(self.ngrid)):
+            out.append('grid %d: dims (I/J/K) = %s, NCG = %d, IVISC = %s, '
+                       'CFL3D block number = %d'
+                       % (g + 1, self.dims[g], self.ncg[g], self.ivisc[g],
+                          self.block_numbers()[g]))
+        return '\n'.join(out)

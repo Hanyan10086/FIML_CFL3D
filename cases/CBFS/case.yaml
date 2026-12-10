@@ -1,0 +1,32 @@
+# CBFS（曲面后台阶，Re_h = 13700）算例配置。
+# fiml 库只从这个文件拿算例信息；相对路径都相对于本文件所在的目录。
+# 换算例时复制一份改这里的内容即可，不用改代码。
+
+name: CBFS
+
+template:
+  # 模板目录：放基线 SST-2003 的收敛结果和这次要用的输入文件
+  dir: template
+  # 模板 inp，要求：关键字段里有 "ifiml 1"、IREST = 1、MSEQ = 1、IVISC = 7。
+  # 网格文件名、重启文件名都从这个 inp 的文件列表里读，不用在这里重复写。
+  inp: cbfs_L2_medium.inp
+  # 其它只读输入文件（会链接到每个样本目录）。CBFS 的入口边界 2008 要读这个数据文件。
+  extra_files:
+    - bc2008_L2_medium.data
+
+run:
+  # 运行 CFL3D 的命令，在样本目录里执行；{inp} 会被换成上面的 inp 文件名。
+  # 把路径改成虚拟机上带 beta 补丁的 cfl3d_seq 的实际位置。
+  command: "/home/YOUR_NAME/CFL3D/bin/cfl3d_seq < {inp}"
+  # 每个样本从基线重启后迭代的步数（重启步数测试之后再定）
+  ncyc: 2000
+  # 同时运行的 CFL3D 个数
+  max_parallel: 6
+  # 单个样本最长运行时间（分钟），超时就结束它；0 表示不限
+  timeout_min: 60
+
+# plot3dq.bin（关键字 ifunct 31）里变量的编号，见 plot3t.F 的 "Modify Here" 一段
+plot3d_function_vars:
+  u: 17      # u / U_inf
+  w: 18      # w / U_inf（IALPH = 0 时就是 x-z 平面里的竖直速度）
+  vist3d: 8  # 涡粘性 mu_t / mu_inf
