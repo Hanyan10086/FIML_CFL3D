@@ -1,0 +1,22 @@
+# NASA 驼峰（2D wall-mounted hump）算例配置，结构与 cases/CBFS/case.yaml 相同。
+# 本地端到端测试用的就是这个文件（只改了 command 的路径）。
+
+name: HUMP
+
+template:
+  dir: template
+  # 模板 inp：在原来的 hump.inp 关键字段里加一行 "ifiml 1"，IREST 改成 1
+  inp: hump.inp
+  # 驼峰入口用 2009 边界条件，没有额外的数据文件
+  extra_files: []
+
+run:
+  command: "/home/YOUR_NAME/CFL3D/bin/cfl3d_seq < {inp}"
+  ncyc: 2000
+  max_parallel: 6
+  timeout_min: 120
+
+plot3d_function_vars:
+  u: 17
+  w: 18
+  vist3d: 8
