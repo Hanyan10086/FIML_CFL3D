@@ -17,6 +17,7 @@ FIML/
 │   ├── runner.py            准备样本目录、并行运行 CFL3D、检查运行
 │   ├── kl.py                beta 的先验：对数正态随机场的 KL 模态
 │   ├── obs.py               观测：观测点、y、R、观测算子 H
+│   ├── inversion.py         EnKF-MDA 反演：工作目录、每轮的步骤、分析公式
 │   ├── testfields.py        测试用的随机 beta 场
 │   └── plotting.py          画 2D 场
 ├── tools/
@@ -24,10 +25,11 @@ FIML/
 │   ├── test_restart_steps.py 测试二：重启后要迭代多少步
 │   ├── build_kl.py          按 case.yaml 的 prior 算 KL 模态
 │   ├── build_obs.py         按 case.yaml 的 observations 建观测
-│   └── trial_*.py           手动试算用过的三个脚本（留作对照）
+│   ├── fiml_run.py          反演的命令行：init / prepare / run / observe / analyze ...
+│   └── trial_*.py           手动试算用过的三个脚本（已被 fiml_run.py 取代，留作对照）
 ├── cases/
 │   ├── CBFS/
-│   │   ├── case.yaml        CBFS 的全部配置（运行、先验、观测）
+│   │   ├── case.yaml        CBFS 的全部配置（运行、先验、观测、反演）
 │   │   └── template/        模板目录（自己把文件放进来，见下）
 │   └── HUMP/                驼峰算例的配置（以后用，写法同 CBFS）
 ├── local_test/              我在本地用驼峰算例跑两个测试得到的图
@@ -114,6 +116,30 @@ python3 tools/build_obs.py cases/CBFS/case.yaml --check /path/to/baseline   # --
   （CBFS 基线应为 3.49 左右，与手动试算一致）。
 
 改了 `prior` 或 `observations` 的参数之后，要重新运行对应的命令。
+
+## 反演（命令行）
+
+`case.yaml` 里要有 `prior`、`observations`、`inversion` 三段。工作目录默认是
+`runs/<算例名>/`，用 `--work` 可以放到别处。每一步一条命令：
+
+```bash
+python3 tools/fiml_run.py init    cases/CBFS/case.yaml            # 建 KL 模态和观测，抽先验样本 -> iter_0/W.csv
+python3 tools/fiml_run.py prepare cases/CBFS/case.yaml --iter 0   # 建 iter_0/sample_1 ... sample_N
+python3 tools/fiml_run.py run     cases/CBFS/case.yaml --iter 0   # 运行（已 OK 的样本跳过，断了可以再运行一次）
+python3 tools/fiml_run.py observe cases/CBFS/case.yaml --iter 0   # HX、每个样本的 J、剖面图
+python3 tools/fiml_run.py analyze cases/CBFS/case.yaml --iter 0   # EnKF-MDA 分析 -> iter_1/W.csv
+python3 tools/fiml_run.py plot    cases/CBFS/case.yaml --iter 1   # beta 的集合平均和标准差
+python3 tools/fiml_run.py status  cases/CBFS/case.yaml            # 每一轮做到了哪一步
+python3 tools/fiml_run.py auto    cases/CBFS/case.yaml            # 从当前进度一直做到最后
+```
+
+第 1 轮起把 `--iter` 换成 1、2、……；最后一轮（`--iter` 等于 `inversion.iterations`）
+是后验样本，只 prepare、run、observe，不再 analyze。`run.warm_start: true` 时
+第 1 轮起每个样本从上一轮同一样本的结果接着算，迭代 `run.ncyc_warm` 步。
+
+每一轮目录里的文件：`W.csv`（样本系数）、`beta_samples.png`、`sample_*`（CFL3D 运行
+目录）、`HX.csv`、`observed.json`（每个样本的 J）、`profiles.png`、`analysis.npz`
+（分析的中间量）。已经有结果的步骤不会被覆盖，要重做就加 `--force`。
 
 ## 出错时
 
