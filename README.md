@@ -9,24 +9,29 @@
 FIML/
 ├── fiml/                    通用库，与具体算例无关
 │   ├── fortran_io.py        读 Fortran 无格式文件的记录
-│   ├── cfl3d_inp.py         解析 CFL3D 的 inp，能只改 NCYC 后另存
+│   ├── cfl3d_inp.py         解析 CFL3D 的 inp，能改 NCYC、IREST 后另存
 │   ├── grid.py              读输入网格，算单元中心和面积/体积
 │   ├── beta_io.py           写/读 fiml_beta.dat
 │   ├── solution.py          读 plot3dg.bin / plot3dq.bin
 │   ├── case.py              读 case.yaml
 │   ├── runner.py            准备样本目录、并行运行 CFL3D、检查运行
+│   ├── kl.py                beta 的先验：对数正态随机场的 KL 模态
+│   ├── obs.py               观测：观测点、y、R、观测算子 H
 │   ├── testfields.py        测试用的随机 beta 场
 │   └── plotting.py          画 2D 场
 ├── tools/
 │   ├── test_one_sample.py   测试一：beta=1 对照 + 一个随机 beta
-│   └── test_restart_steps.py 测试二：重启后要迭代多少步
+│   ├── test_restart_steps.py 测试二：重启后要迭代多少步
+│   ├── build_kl.py          按 case.yaml 的 prior 算 KL 模态
+│   ├── build_obs.py         按 case.yaml 的 observations 建观测
+│   └── trial_*.py           手动试算用过的三个脚本（留作对照）
 ├── cases/
 │   ├── CBFS/
-│   │   ├── case.yaml        CBFS 的全部配置
+│   │   ├── case.yaml        CBFS 的全部配置（运行、先验、观测）
 │   │   └── template/        模板目录（自己把文件放进来，见下）
 │   └── HUMP/                驼峰算例的配置（以后用，写法同 CBFS）
 ├── local_test/              我在本地用驼峰算例跑两个测试得到的图
-└── runs/                    测试输出（脚本自动建立）
+└── runs/                    输出（脚本自动建立）
 ```
 
 换算例（例如驼峰）时：复制一份 `cases/CBFS` 改名，改里面的 `case.yaml`，
@@ -88,6 +93,27 @@ python3 tools/test_restart_steps.py cases/CBFS/case.yaml --metric-box 0 6 0 2   
 beta=1 的对照（200 步），最多 6 个同时运行。输出在 `runs/CBFS_restart_steps/`：
 屏幕上的 `e(n)` 表和 `restart_steps.png`。`e(n)` 是 beta 引起的速度变化里
 还没走完的比例，用它来定反演时每个样本的 `ncyc`。
+
+## 先验（KL 模态）和观测
+
+这两样每个算例只需建一次，之后每一轮反演都读它们。参数写在 `case.yaml`
+的 `prior` 和 `observations` 两段里（见 `cases/CBFS/case.yaml` 的注释）。
+LES 文件的路径相对于 `case.yaml` 所在目录，放在别处时写绝对路径。
+
+```bash
+python3 tools/build_kl.py cases/CBFS/case.yaml
+python3 tools/build_obs.py cases/CBFS/case.yaml --check /path/to/baseline   # --check 可省
+```
+
+输出都在 `runs/CBFS/`：
+- `kl_modes.npz`、`kl_modes.png`：模态、特征值、方差占比；图里有先验标准差 s(x)、
+  前几个模态、方差占比曲线和两个先验样本。屏幕上要看的：`coverage`（保留的方差比例）、
+  `orthonormality`（应小于 0.02），以及有没有 `WARNING`。
+- `obs.npz`、`obs_points.csv`、`obs.png`：观测点、y、sigma、H 和剖面图。
+  给了 `--check` 时打印该运行的失配 J = mean(((y - Hx)/sigma)^2)，并画进剖面图
+  （CBFS 基线应为 3.49 左右，与手动试算一致）。
+
+改了 `prior` 或 `observations` 的参数之后，要重新运行对应的命令。
 
 ## 出错时
 

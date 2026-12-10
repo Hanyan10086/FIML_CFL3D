@@ -38,3 +38,39 @@ plot3d_function_vars:
   u: 17      # u / U_inf
   w: 18      # w / U_inf（IALPH = 0 时就是 x-z 平面里的竖直速度）
   vist3d: 8  # 涡粘性 mu_t / mu_inf
+
+# ----------------------------------------------------------------------
+# 反演用的先验和观测（tools/build_kl.py、tools/build_obs.py 读这两段）
+# ----------------------------------------------------------------------
+# beta 的先验：log(beta) 是高斯随机场，beta = exp(sum omega_i sqrt(lambda_i) phi_i)，
+# omega_i ~ N(0, 1)。协方差 s(x) s(x') exp(-(dx/Lx)^2/2 - (dz/Lz)^2/2)。
+prior:
+  sigma: 0.5               # 区域内部 log(beta) 的标准差（0.5 时约 95% 的 beta 在 0.37~2.7 之间）
+  length: [1.0, 0.25]      # 相关长度 Lx, Lz（流向长、法向短）
+  region: [-1.0, 8.0, -1.0, 3.0]   # 修正区域 xmin xmax zmin zmax，区域外 beta = 1；
+                                   # zmin 写到壁面以下，壁面附近就不衰减
+  taper: 0.5               # 区域边界内侧的过渡宽度：s(x) 在这段里从 sigma 平滑降到 0
+  nmodes: 40               # 保留的 KL 模态数（= EnKF 状态向量的长度）
+  # 支撑点：把相邻单元合并成小片再求 KL（全网格直接求要 13.8 GB 内存）。
+  # 默认自动合并，片在 x、z 方向的跨度约为相关长度的 piece 倍；
+  # 也可以写固定隔点 stride: [3, 2]（每 3 个 j x 2 个 k 合成一片）。
+  # 片太粗时程序会给出 WARNING。
+  piece: 0.2
+
+# 观测：在观测点上比较 CFL3D 的 variable 与高保真数据
+observations:
+  variable: u              # plot3d_function_vars 里的名字
+  # 观测点 = 站位 x  x  离下壁面的高度（壁面取第 1 个网格的 k = 1 节点线）
+  stations: [1, 2, 3, 4, 5, 6, 7, 8]
+  heights: [0.05, 0.15, 0.30, 0.45, 0.60, 0.80, 1.00, 1.25, 1.50, 2.00]
+  # 也可以不写 stations/heights，直接给观测点文件（两列 x z，可有表头）：
+  # points_file: obs_points.csv
+  reference:               # 高保真数据（散点），线性插值到观测点
+    x: LES/CBFS_13700_x.txt
+    z: LES/CBFS_13700_y.txt      # LES 的 y 是竖直方向，即 CFL3D 的 z
+    value: LES/CBFS_13700_um.txt
+    # 每一项也可以写成 {file: 文件名, column: 列号（从 0 数）}
+    scale: 1.026           # 换算到 CFL3D 的无量纲：两边体积流量平均速度之比
+    # 相对路径相对于本文件所在目录；LES 文件放在别处时写绝对路径
+  sigma: 0.05              # 观测误差标准差（绝对值）
+  sigma_rel: 0.0           # 再加上相对部分：sigma_n = sqrt(sigma^2 + (sigma_rel*|y_n|)^2)

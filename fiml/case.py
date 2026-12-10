@@ -30,11 +30,14 @@ class Case(object):
       inp            Cfl3dInput 对象（模板 inp 解析后的内容）
       extra_files    其它只读输入文件（如 bc2008 的数据文件）
       command        运行 CFL3D 的命令（{inp} 会换成 inp 文件名）
-      ncyc           每个样本从基线重启后的迭代步数
+      restart        True：样本从基线重启文件续算；False：冷启动
+      ncyc           每个样本的迭代步数（续算时是重启后的步数，冷启动时是总步数）
       max_parallel   同时运行的 CFL3D 个数
       timeout        单个样本的最长运行时间（秒），None 表示不限
       function_vars  plot3dq.bin 里变量名 -> 编号，如 {'u': 17}
       grid           grid.Grid 对象（第一次用到时才读网格）
+      cfg            case.yaml 的全部内容（dict）；prior、observations 两段
+                     由 fiml/kl.py、fiml/obs.py 自己读
     """
 
     def __init__(self, yaml_path):
