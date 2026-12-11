@@ -36,6 +36,15 @@ run:
   max_parallel: 6
   # 单个样本最长运行时间（分钟），超时就结束它；0 表示不限
   timeout_min: 60
+  # 收敛判断（只给提示，没收敛的样本照样参加分析）：看 cfl3d.res 最后 window 步，
+  # cl、cd 的相对变化 (max - min) / |最后一步的值| 超过 tol 就标为未收敛，
+  # 在 run、observe、status 的输出里列出来，剖面图里画成橙色虚线。
+  # residual 可选：最后一步的 log10(res) 高于它也标为未收敛。
+  # 不写这一段时用 window 2000、tol 0.005、不查 residual。
+  convergence:
+    window: 2000
+    tol: 0.005
+    # residual: -9.0
 
 # plot3dq.bin（关键字 ifunct 31）里变量的编号，见 plot3t.F 的 "Modify Here" 一段
 plot3d_function_vars:

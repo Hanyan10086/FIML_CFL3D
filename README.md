@@ -6,7 +6,7 @@
 在 ω 方程的耗散项上乘一个空间场 β(x)，用高保真数据（LES）把 β(x) 反演出来，
 为后续用符号回归建立 β 的显式模型提供训练数据。
 
-版本 0.2.1 · Python ≥ 3.6 · 2D 算例 · 需要带 β 补丁的 CFL3D（见 [安装](#安装)）
+版本 0.3.0 · Python ≥ 3.6 · 2D 算例 · 需要带 β 补丁的 CFL3D（见 [安装](#安装)）
 
 ---
 
@@ -97,12 +97,16 @@ CFL3D 算例，并行运行。
 - 已有结果的步骤不会被覆盖，要重做必须加 `--force`；
   `W.csv` 的 SHA-1 记在结果里，防止样本系数和模型输出对不上。
 - 最后一轮自动运行后验集合，直接得到后验样本的流场和失配。
+- `mean` 命令用后验 log β 的集合平均单独跑一个算例，并和 β = 1 的基线对比，
+  得到最终的修正结果。
 
 **每次运行都检查**
 - 不只看返回码（gfortran 的 `STOP` 返回码也是 0），而是逐项检查：
   CFL3D 是否正常结束、是否读到了 `fiml_beta.dat`（块数、单元数、β 的最大最小值
   是否与写入的一致）、cfl3d.res 的步数是否够、残差里有没有 NaN、
   PLOT3D 输出是否存在且是这次运行写的。
+- 自动判断收敛：看最后若干步 cl、cd 的相对变化（可再加残差上限），
+  没收敛的样本在 run、observe、status 的输出里列出来，剖面图里画成橙色虚线。
 - 同时运行的 CFL3D 个数和单个样本的最长运行时间都可以设置。
 
 **结果可复现，可与 DAFI 对照**
@@ -291,8 +295,16 @@ python3 tools/fiml_run.py analyze cases/CBFS/case.yaml --work $W --iter 0
 ### 4. 看结果
 
 日志里出现 `inversion finished: iter_N holds the posterior samples` 就是全部完成了。
+再用后验平均的 β 单独跑一次，作为最终的修正结果（同时跑一个 β = 1 的基线对比，
+两个算例并行，一个样本的时间）：
+
+```bash
+nohup python3 tools/fiml_run.py mean cases/CBFS/case.yaml --work $W > $W/mean.log 2>&1 &
+```
+
 
 - `iter_N/beta_mean.png`：后验 log β 的集合平均（即 β 的几何平均）和样本间的标准差；
+- `mean_iter_N/profiles_mean.png`：基线、后验平均 β 的算例和 LES 的剖面对比，图例里有两者的 J；
 - `iter_k/profiles.png`：每一轮各样本在观测站位上的速度剖面与 LES 对比；
 - `python3 tools/fiml_run.py status cases/CBFS/case.yaml --work $W`：
   每一轮的集合平均失配 J。
@@ -319,6 +331,7 @@ CBFS 的先验模态和观测点（`build_kl.py`、`build_obs.py` 的输出图�
 | | `ncyc` | 每个样本的迭代步数（最细一级），见上文 |
 | | `max_parallel` | 同时运行的 CFL3D 个数（默认 1） |
 | | `timeout_min` | 单个样本最长运行时间（分钟），超时就结束它；0 表示不限 |
+| | `convergence` | 收敛判断：`window`（看最后多少步，默认 2000）、`tol`（cl、cd 的相对变化上限，默认 0.005）、`residual`（可选，最后一步 log10(res) 的上限）。没收敛只提示，样本照样参加分析 |
 | `plot3d_function_vars` | `u`、`w`、`vist3d` | `plot3dq.bin`（`ifunct 31`）里各变量的编号 |
 | `prior` | `sigma` | 区域内 log β 的标准差 |
 | | `length` | 相关长度 [L<sub>x</sub>, L<sub>z</sub>] |
@@ -356,9 +369,10 @@ python3 tools/fiml_run.py <命令> <case.yaml> [--work 目录] [--iter k] [--for
 | `plot` | 画这一轮 log β 的集合平均和标准差 | `beta_mean.png` |
 | `status` | 列出每一轮做到了哪一步 | 屏幕 |
 | `auto` | 从当前进度一直做到最后 | 以上全部 |
+| `mean` | 用第 k 轮（默认最后一轮）log β 的集合平均跑一个算例，同时跑 β = 1 的基线，比较两者的 J | `mean_iter_k/`、`baseline/` |
 
-`--work` 默认是 `runs/<算例名>`；`--iter` 给 prepare、run、observe、analyze、plot 用；
-`--force` 重做已经有结果的步骤（会先删掉这一步的旧结果）。
+`--work` 默认是 `runs/<算例名>`；`--iter` 给 prepare、run、observe、analyze、plot 用
+（`mean` 可以不给，默认最后一轮）；`--force` 重做已经有结果的步骤（会先删掉这一步的旧结果）。
 
 ### `tools/build_kl.py`、`tools/build_obs.py`：单独检查先验和观测
 
@@ -398,8 +412,16 @@ python3 tools/build_obs.py cases/CBFS/case.yaml --check /path/to/run    # obs.np
 │   ├── profiles.png
 │   └── analysis.npz      分析的中间量（K、扰动后的观测等）
 ├── iter_1/ ...
-└── iter_N/               后验样本：只有 prepare、run、observe，没有 analysis
+├── iter_N/               后验样本：只有 prepare、run、observe，没有 analysis
+├── mean_iter_N/          命令 mean 的结果
+│   ├── run/              后验平均 β 的 CFL3D 算例
+│   ├── HX.csv            观测点上的值（基线、平均 β 两列）
+│   ├── mean.json         两者的 J、平均 β 的范围、是否收敛
+│   └── profiles_mean.png
+└── baseline/             β = 1 的算例（各轮的 mean 共用）
 ```
+
+`observed.json` 里还记了每个样本的收敛判断（`not_converged`、`convergence`）。
 
 每个样本目录里有模板 inp 的拷贝（只改了最细一级的 NCYC 和 IREST）、
 `fiml_beta.dat`、`fiml_sample.json`（准备时的记录）、`run_info.json`（运行记录）、
@@ -415,6 +437,10 @@ for d in $W/iter_0/sample_*; do echo -n "$(basename $d): "; tail -1 $d/cfl3d.out
 ```
 
 形如 `3  1  5230  ...`：第 1 列是网格级（1 最粗），第 3 列是累计步数。
+
+**收敛。** run 结束时会列出跑完但没收敛的样本和原因（例如
+`cd changes by 38.1% over the last 2000 steps`），`status` 也会标出来。
+这些样本照样参加分析；如果很多，可以加大 `ncyc`，或者调整先验。
 
 **出错时。** 每个样本的检查结果都会打印出来，`ERROR` 行说明哪一项没通过，
 `warning` 行给出返回码和 `run.log` 的最后几行。常见原因：
@@ -443,6 +469,8 @@ for d in $W/iter_0/sample_*; do echo -n "$(basename $d): "; tail -1 $d/cfl3d.out
 | inp 改写 | CBFS（LF）、驼峰（CRLF） | 只改目标数字，列位置和换行符不变 |
 | 端到端（驼峰） | 续算 4 样本 × 2 轮、冷启动、MSEQ = 2 冷启动 | 全部通过检查 |
 | 端到端（CBFS） | MSEQ = 3 冷启动，2 样本 | 通过检查；β 只在最细网格阶段起作用 |
+| 收敛判断 | CBFS 12 样本反演第 0 轮的实际残差 | 收敛的样本 cl、cd 相对变化约 10<sup>-5</sup>，未收敛的 0.66% 以上，默认 `tol` 0.005 能分开 |
+| 实际反演（CBFS） | 12 样本、2 次分析、冷启动 | 集合平均 J：4.05 → 0.41 → 0.36（基线约 3.49），后验样本全部收敛 |
 
 ## 已知限制
 

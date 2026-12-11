@@ -15,6 +15,11 @@
   plot    --iter k  画这一轮 beta 的集合平均和标准差（全场）
   status            每一轮做到了哪一步
   auto              从当前进度一直做到最后一轮（出错就停）
+  mean   [--iter k] 用第 k 轮（默认最后一轮，即后验）log beta 的集合平均跑一个
+                    算例，同时跑一个 beta = 1 的基线，比较两者的 J 并画剖面
+
+run 和 observe 会按 case.yaml 的 run.convergence 判断每个样本是否收敛，
+没收敛的样本只列出来（剖面图里画成橙色虚线），照样参加分析。
 
 工作目录默认 runs/<算例名>；各文件的含义见 fiml/inversion.py 开头的说明。
 case.yaml 里要有 prior、observations、inversion 三段。
@@ -82,8 +87,22 @@ def report_runs(checks, k):
     for c in checks:
         if c is not None and not c.ok:
             print(c.report())
+    report_convergence(checks)
     print('iteration %d: %d of %d runs OK' % (k, nok, len(checks)))
     return 0 if nok == len(checks) else 1
+
+
+def report_convergence(checks, names=None):
+    """列出跑完（OK）但没收敛的样本。没收敛不算失败，只提示。"""
+    rows = []
+    for s, c in enumerate(checks):
+        if c is not None and c.ok and c.converged is False:
+            name = names[s] if names else 'sample_%d' % (s + 1)
+            rows.append('  %-12s %s' % (name, '; '.join(c.conv['why'])))
+    if rows:
+        print('not converged (criteria: run.convergence in case.yaml; '
+              'these runs are still used):')
+        print('\n'.join(rows))
 
 
 def cmd_observe(inv, args):
@@ -92,7 +111,10 @@ def cmd_observe(inv, args):
     print('iteration %d: HX written (%d observations x %d samples)'
           % (k, hx.shape[0], hx.shape[1]))
     print_misfit(info)
-    plot_profiles(inv, k, hx)
+    if info.get('not_converged'):
+        print('not converged: samples %s (used in the analysis anyway; '
+              'see the run check for details)' % info['not_converged'])
+    plot_profiles(inv, k, hx, info.get('not_converged') or [])
 
 
 def print_misfit(info):
@@ -118,6 +140,36 @@ def cmd_analyze(inv, args):
 
 def cmd_plot(inv, args):
     plot_beta_stats(inv, args.iter)
+
+
+def cmd_mean(inv, args):
+    k = inv.last if args.iter is None else args.iter
+    print('iteration %d: running the ensemble-mean beta (geometric mean, '
+          'exp(mean of log beta)) and the baseline (beta = 1)' % k)
+    res = inv.run_mean(k, force=args.force)
+    bmin, bmax = res['beta']
+    print('ensemble-mean beta: min %.4f, max %.4f' % (bmin, bmax))
+    names = ['baseline', 'mean beta']
+    bad = [c for c in res['checks'] if not c.ok]
+    for c in bad:
+        print(c.report())
+    if bad:
+        print('%d of 2 runs failed' % len(bad))
+        return 1
+    for name, c in zip(names, res['checks']):
+        print('  %-10s %-16s %s' % (name, os.path.relpath(c.sample_dir,
+                                                           inv.work) + '/',
+                                     c.info.get('convergence', '')))
+    j = res['J']
+    text = ('misfit J = mean(((y - Hx)/sigma)^2): baseline %.4f, mean beta '
+            '%.4f' % (j['baseline'], j['mean']))
+    if 'ensemble' in j:
+        text += ' (ensemble mean forecast of iteration %d: %.4f)' % (
+            k, j['ensemble'])
+    print(text)
+    print('wrote %s' % os.path.join(inv.mean_dir(k), inversion.HX_FILE))
+    plot_mean(inv, k, res)
+    return 0
 
 
 def cmd_status(inv, args):
@@ -158,6 +210,9 @@ def cmd_auto(inv, args):
     print('\ninversion finished: iter_%d holds the posterior samples'
           % inv.last)
     plot_beta_stats(inv, inv.last)
+    print('next (one run with the posterior mean beta, compared with the '
+          'baseline): python3 tools/fiml_run.py mean %s%s'
+          % (inv.case.yaml_path, _work_opt(inv)))
     return 0
 
 
@@ -239,10 +294,13 @@ def plot_beta_stats(inv, k):
     print('saved %s' % path)
 
 
-def plot_profiles(inv, k, hx):
-    """按站位给观测点时：各站的观测值、每个样本的 HX、集合平均"""
+def draw_profiles(inv, title, path, curves):
+    """按站位给观测点时，在每个站位画剖面：观测值（黑点）和 curves。
+    curves 是 [(hx, 样式 dict, 图例文字), ...]，hx 长度为观测数；
+    图例文字为 None 的曲线不进图例。"""
     o = inv.observations()
     if 'stations' not in o.config:
+        print('(observation points from a points file: no profile figure)')
         return
     plt = _plt()
     if plt is None:
@@ -258,11 +316,9 @@ def plot_profiles(inv, k, hx):
         sl = slice(s * nh, (s + 1) * nh)
         z = o.points[sl, 1]
         ax.axvline(xs, color='#bbbbbb', lw=0.6)
-        for n in range(hx.shape[1]):
-            ax.plot(xs + scale * hx[sl, n], z, '-', lw=0.6, color='#9db8e8',
-                    label='samples' if (s == 0 and n == 0) else None)
-        ax.plot(xs + scale * hx[sl].mean(axis=1), z, '-', lw=2.0,
-                color='#2a6fdb', label='ensemble mean' if s == 0 else None)
+        for hx, style, label in curves:
+            ax.plot(xs + scale * hx[sl], z, label=label if s == 0 else None,
+                    **style)
         ax.plot(xs + scale * o.y[sl], z, 'o', ms=4, color='black',
                 label='observation y' if s == 0 else None)
     p = o.points
@@ -270,13 +326,50 @@ def plot_profiles(inv, k, hx):
     ax.set_ylim(min(zw.min(), p[:, 1].min()) - 0.1, p[:, 1].max() + 0.5)
     ax.set_xlabel('x_station + %.3g * %s' % (scale, o.variable))
     ax.set_ylabel('z')
-    ax.set_title('iteration %d: %s at the observation points' % (k, o.variable))
+    ax.set_title(title)
     ax.legend(loc='upper right')
     fig.tight_layout()
-    path = inv.path(k, 'profiles.png')
     fig.savefig(path, dpi=110)
     plt.close(fig)
     print('saved %s' % path)
+
+
+def plot_profiles(inv, k, hx, not_converged=()):
+    """各站的观测值、每个样本的 HX（没收敛的样本画成橙色虚线）、集合平均"""
+    curves = []
+    first = True
+    for n in range(hx.shape[1]):
+        if n + 1 in not_converged:
+            continue
+        curves.append((hx[:, n], {'ls': '-', 'lw': 0.6, 'color': '#9db8e8'},
+                       'samples' if first else None))
+        first = False
+    first = True
+    for n in range(hx.shape[1]):
+        if n + 1 not in not_converged:
+            continue
+        curves.append((hx[:, n], {'ls': '--', 'lw': 1.2, 'color': '#e8892a'},
+                       'not converged' if first else None))
+        first = False
+    curves.append((hx.mean(axis=1), {'ls': '-', 'lw': 2.0, 'color': '#2a6fdb'},
+                   'ensemble mean'))
+    o = inv.observations()
+    draw_profiles(inv, 'iteration %d: %s at the observation points'
+                  % (k, o.variable), inv.path(k, 'profiles.png'), curves)
+
+
+def plot_mean(inv, k, res):
+    """基线、集合平均 beta 的单独运行、观测值"""
+    hx, j = res['hx'], res['J']
+    curves = [(hx[:, 0], {'ls': '--', 'lw': 1.4, 'color': '#777777'},
+               'baseline, beta = 1 (J = %.3g)' % j['baseline']),
+              (hx[:, 1], {'ls': '-', 'lw': 2.0, 'color': '#2a6fdb'},
+               'ensemble-mean beta of iteration %d (J = %.3g)'
+               % (k, j['mean']))]
+    o = inv.observations()
+    draw_profiles(inv, '%s at the observation points: baseline and the '
+                  'ensemble-mean beta' % o.variable,
+                  os.path.join(inv.mean_dir(k), 'profiles_mean.png'), curves)
 
 
 # ----------------------------------------------------------------------
@@ -284,13 +377,14 @@ def main():
     ap = argparse.ArgumentParser(description='EnKF-MDA inversion of beta '
                                  'with CFL3D, one step per command.')
     ap.add_argument('command', choices=['init', 'prepare', 'run', 'observe',
-                                        'analyze', 'plot', 'status', 'auto'])
+                                        'analyze', 'plot', 'status', 'auto',
+                                        'mean'])
     ap.add_argument('case_yaml', help='case file, e.g. cases/CBFS/case.yaml')
     ap.add_argument('--work', default=None,
                     help='work directory (default runs/<case>)')
     ap.add_argument('--iter', type=int, default=None,
                     help='iteration number (prepare, run, observe, analyze, '
-                    'plot)')
+                    'plot; mean: default the last iteration)')
     ap.add_argument('--force', action='store_true',
                     help='redo a step whose results already exist')
     args = ap.parse_args()
@@ -301,9 +395,8 @@ def main():
     if args.command in ('prepare', 'run', 'observe', 'analyze', 'plot'):
         if args.iter is None:
             raise InversionError('%s needs --iter' % args.command)
-        if not 0 <= args.iter <= inv.last:
-            raise InversionError('--iter must be between 0 and %d'
-                                 % inv.last)
+    if args.iter is not None and not 0 <= args.iter <= inv.last:
+        raise InversionError('--iter must be between 0 and %d' % inv.last)
     func = globals()['cmd_' + args.command]
     return func(inv, args) or 0
 
