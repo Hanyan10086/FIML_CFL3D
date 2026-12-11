@@ -36,6 +36,8 @@ class Case(object):
                      NCYC，粗网格几级的步数按模板 inp 原样保留）
       max_parallel   同时运行的 CFL3D 个数
       timeout        单个样本的最长运行时间（秒），None 表示不限
+      convergence    收敛判断的参数 dict：window、tol、residual
+                     （见 runner.convergence；只给提示，不算运行失败）
       function_vars  plot3dq.bin 里变量名 -> 编号，如 {'u': 17}
       grid           grid.Grid 对象（第一次用到时才读网格）
       cfg            case.yaml 的全部内容（dict）；prior、observations 两段
@@ -67,6 +69,19 @@ class Case(object):
             self.max_parallel = int(run.get('max_parallel', 1))
             tmin = float(run.get('timeout_min', 0) or 0)
             self.timeout = tmin * 60.0 if tmin > 0 else None
+            # 收敛判断：看 cfl3d.res 最后 window 步 cl、cd 的相对变化
+            conv = run.get('convergence') or {}
+            try:
+                res = conv.get('residual')
+                self.convergence = {
+                    'window': int(conv.get('window', 2000)),
+                    'tol': float(conv.get('tol', 0.005)),
+                    'residual': None if res is None else float(res)}
+            except (AttributeError, TypeError, ValueError):
+                raise CaseError('%s: run.convergence must have the entries '
+                                'window (steps), tol (number) and optionally '
+                                'residual (number), got %r'
+                                % (self.yaml_path, conv))
         except KeyError as err:
             raise CaseError('%s: missing entry %s' % (self.yaml_path, err))
         self.function_vars = dict(cfg.get('plot3d_function_vars') or {})
@@ -125,6 +140,10 @@ class Case(object):
                        '"/path/to/cfl3d_seq < {inp}"')
         if self.max_parallel < 1:
             bad.append('run.max_parallel must be >= 1')
+        if self.convergence['window'] < 2:
+            bad.append('run.convergence.window must be >= 2')
+        if not self.convergence['tol'] > 0:
+            bad.append('run.convergence.tol must be > 0')
         if bad:
             raise CaseError('case %s (%s):\n  - %s'
                             % (self.name, self.yaml_path, '\n  - '.join(bad)))
@@ -165,4 +184,11 @@ class Case(object):
                              self.max_parallel,
                              'none' if self.timeout is None
                              else '%.0f s' % self.timeout),
+                          'converged: cl and cd change by at most %g '
+                          '(relative) over the last %d steps%s'
+                          % (self.convergence['tol'],
+                             self.convergence['window'],
+                             '' if self.convergence['residual'] is None
+                             else ', and log10(res) <= %g'
+                             % self.convergence['residual']),
                           self.inp.summary()])

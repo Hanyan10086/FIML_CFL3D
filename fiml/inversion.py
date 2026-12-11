@@ -13,6 +13,10 @@
   iter_1/W.csv            第 0 轮分析后的系数，依此类推
   ...
   iter_<Na>/              最后一轮：后验样本（只运行和观测，不再分析）
+  mean_iter_<k>/          命令 mean：用第 k 轮 log beta 的集合平均跑的算例
+    run/                  CFL3D 运行目录
+    HX.csv、mean.json     观测点上的值（基线、平均 beta）和两者的 J
+  baseline/               beta = 1 的算例（命令 mean 用来对比，各轮共用）
 
 每一轮的步骤：prepare -> run -> observe -> analyze（最后一轮没有 analyze）。
 每一步都从文件判断前一步是否做完，并用 W.csv 的指纹（sha1）保证
@@ -40,6 +44,8 @@ HX_FILE = 'HX.csv'
 PREPARED = 'prepared.json'
 OBSERVED = 'observed.json'
 ANALYSIS = 'analysis.npz'
+MEAN_INFO = 'mean.json'
+BASELINE_DIR = 'baseline'
 
 
 class InversionError(Exception):
@@ -272,6 +278,8 @@ class Inversion(object):
                 break
             j = self._json(k, OBSERVED)
             text = 'observed: mean-forecast J = %.4f' % j['J_mean']
+            if j.get('not_converged'):
+                text += ' (not converged: samples %s)' % j['not_converged']
             if k < self.last:
                 text += ('; analyzed' if os.path.isfile(self.path(k + 1,
                                                                   W_FILE))
@@ -369,7 +377,15 @@ class Inversion(object):
         j = o.misfit(hx)
         info = {'W_sha1': sha1(self.path(k, W_FILE)),
                 'J': [float(v) for v in j],
-                'J_mean': float(o.misfit(hx.mean(axis=1))[0])}
+                'J_mean': float(o.misfit(hx.mean(axis=1))[0]),
+                # 收敛判断（runner.convergence）：没收敛的样本照样参加分析，
+                # 这里只记下来
+                'not_converged': [s + 1 for s, c in enumerate(checks)
+                                  if c.converged is False],
+                'convergence': [None if c.conv is None else
+                                {key: c.conv[key] for key in
+                                 ('window', 'cl', 'cd', 'logres')}
+                                for c in checks]}
         with open(self.path(k, OBSERVED), 'w') as f:
             json.dump(info, f, indent=1)
         return hx, info
@@ -402,3 +418,83 @@ class Inversion(object):
             os.makedirs(self.iter_dir(k + 1))
         write_matrix(out, wa, 'mode', 'sample_')
         return wa, d
+
+    # ---- 集合平均 beta 的单独运行 ---------------------------------------
+    def mean_dir(self, k):
+        return os.path.join(self.work, 'mean_iter_%d' % k)
+
+    def run_mean(self, k, force=False):
+        """用第 k 轮系数的集合平均跑一个 CFL3D 算例，同时跑一个 beta = 1 的
+        基线（工作目录里的 baseline/，各轮共用），算两者在观测点上的值和 J。
+
+        系数的平均 mean(omega) 对应 log beta 的集合平均，即 beta 取几何平均：
+        beta_mean = exp(modes @ mean(omega))。
+        已经跑完并检查 OK 的算例不再重跑（force=True 时两个都重跑）；
+        第 k 轮的 W.csv 变了时平均 beta 的算例会重新准备。
+        返回 dict：dirs、checks（两个 CheckResult）、beta（平均 beta 的
+        min/max）；两个都 OK 时还有 hx（obs x 2：基线、平均 beta）和 J。
+        """
+        case = self.case
+        w = self.read_w(k)
+        sig = sha1(self.path(k, W_FILE))
+        mdir = self.mean_dir(k)
+        run_dir = os.path.join(mdir, 'run')
+        base_dir = os.path.join(self.work, BASELINE_DIR)
+        info_path = os.path.join(mdir, MEAN_INFO)
+        old = None
+        if os.path.isfile(info_path):
+            with open(info_path) as f:
+                old = json.load(f)
+
+        def usable(d):
+            if not os.path.isfile(os.path.join(d, runner.SAMPLE_INFO)):
+                return False
+            return runner.check_run(case, d).ok
+
+        beta = self.kl_modes().beta(w.mean(axis=1))
+        todo = []
+        if (force or old is None or old.get('W_sha1') != sig
+                or not usable(run_dir)):
+            if not os.path.isdir(mdir):
+                os.makedirs(mdir)
+            runner.prepare_sample(case, run_dir, beta, case.ncyc)
+            with open(info_path, 'w') as f:
+                json.dump({'iteration': k, 'W_sha1': sig}, f, indent=1)
+            todo.append(run_dir)
+        if force or not usable(base_dir):
+            runner.prepare_sample(case, base_dir, np.ones(case.grid.ncell),
+                                  case.ncyc)
+            todo.append(base_dir)
+        if todo:
+            print('%d run(s) to do: %s'
+                  % (len(todo), ', '.join(os.path.relpath(d, self.work)
+                                          for d in todo)))
+            runner.run_samples(case, todo)
+        else:
+            print('both runs are already OK')
+        checks = [runner.check_run(case, base_dir),
+                  runner.check_run(case, run_dir)]
+        out = {'dirs': [base_dir, run_dir], 'checks': checks,
+               'beta': (float(beta.min()), float(beta.max()))}
+        if not all(c.ok for c in checks):
+            return out
+        o = self.observations()
+        hx = np.column_stack([o.model_values(case, base_dir),
+                              o.model_values(case, run_dir)])
+        j = o.misfit(hx)
+        out['hx'] = hx
+        out['J'] = {'baseline': float(j[0]), 'mean': float(j[1])}
+        ens = self._json(k, OBSERVED)
+        if ens is not None and ens.get('W_sha1') == sig:
+            out['J']['ensemble'] = ens['J_mean']
+        with open(os.path.join(mdir, HX_FILE), 'w') as f:
+            f.write('obs,baseline,mean\n')
+            for n in range(hx.shape[0]):
+                f.write('%d,%.17g,%.17g\n' % (n + 1, hx[n, 0], hx[n, 1]))
+        info = {'iteration': k, 'W_sha1': sig, 'J': out['J'],
+                'beta_min': out['beta'][0], 'beta_max': out['beta'][1],
+                'converged': {'baseline': checks[0].converged,
+                              'mean': checks[1].converged}}
+        with open(info_path, 'w') as f:
+            json.dump(info, f, indent=1)
+        return out

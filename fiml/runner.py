@@ -214,18 +214,61 @@ def read_res(path):
             'cl': a[:, 1], 'cd': a[:, 2]}
 
 
+def convergence(h, nfine, crit):
+    """判断一次运行是否收敛：看 cfl3d.res 最后若干步 cl、cd 还变不变。
+
+    h      read_res 的结果
+    nfine  最细一级新算的步数；窗口不超过它，免得把重启前的历史或
+           网格序列的粗网格阶段算进来
+    crit   case.convergence：
+             window    看最后多少步
+             tol       cl、cd 在窗口里的相对变化 (max - min) / |最后一步的值|
+                       的上限
+             residual  最后一步 log10(res) 的上限，None 表示不查
+    返回 dict：window（实际用的步数）、cl、cd（相对变化）、logres（最后一步
+    的 log10(res)）、why（没收敛的原因，列表）、ok（why 为空）。
+    相对变化用最后一步的值做分母，所以 cl 或 cd 本身接近 0 的算例会被
+    误判为没收敛，这时把 tol 调大，或者只用 residual 判断。
+    """
+    n = len(h['it'])
+    w = max(2, min(int(crit['window']), int(nfine), n))
+    out = {'window': w, 'logres': float(h['logres'][-1]), 'why': []}
+    for key in ('cl', 'cd'):
+        seg = h[key][n - w:]
+        span = float(seg.max() - seg.min())
+        ref = abs(float(seg[-1]))
+        if ref > 0:
+            rel = span / ref
+        else:
+            rel = 0.0 if span == 0 else float('inf')
+        out[key] = rel
+        if not rel <= crit['tol']:                 # NaN 也算没收敛
+            out['why'].append('%s changes by %.3g%% over the last %d steps'
+                              % (key, 100.0 * rel, w))
+    lim = crit.get('residual')
+    if lim is not None and not out['logres'] <= lim:
+        out['why'].append('log10(res) = %.2f at the end (limit %.2f)'
+                          % (out['logres'], lim))
+    out['ok'] = not out['why']
+    return out
+
+
 _BETA_LINE = re.compile(r'fiml_beta\.dat read \(ifiml=1\):\s*(\d+)\s+block\(s\),'
                         r'\s*(\d+)\s+values, beta min/max =\s*(\S+)\s+(\S+)')
 
 
 class CheckResult(object):
-    """一个样本的检查结果：ok 为 True 表示可以用它的输出。"""
+    """一个样本的检查结果：ok 为 True 表示可以用它的输出。
+    converged 是收敛判断的结果（True/False；没算到那一步时为 None），
+    conv 是 convergence() 返回的详细数值。没收敛只是警告，不影响 ok。"""
 
     def __init__(self, sample_dir):
         self.sample_dir = sample_dir
         self.errors = []
         self.warnings = []
         self.info = {}
+        self.converged = None
+        self.conv = None
 
     @property
     def ok(self):
@@ -257,6 +300,8 @@ def check_run(case, sample_dir):
     3. cfl3d.res 里新算的 NCYC 步残差全是有限数
     4. plot3dg.bin、plot3dq.bin 存在，并且是这次运行写的（比开始时间新；
        留 2 秒余量，因为有的文件系统只记到整秒）
+    另外按 case.convergence 判断是否收敛（见 convergence()），没收敛时
+    只记一条警告，r.ok 不变。
     """
     r = CheckResult(os.path.abspath(sample_dir))
     d = r.sample_dir
@@ -358,6 +403,15 @@ def check_run(case, sample_dir):
                                             start,
                                             'restart' if irest else 'step 1',
                                             new[-1], new.max()))
+                c = convergence(h, int(sample['ncyc']), case.convergence)
+                r.conv = c
+                r.converged = c['ok']
+                r.info['convergence'] = (
+                    'cl %.2g, cd %.2g (relative change over the last %d '
+                    'steps)%s' % (c['cl'], c['cd'], c['window'],
+                                  '' if c['ok'] else ': NOT CONVERGED'))
+                if not c['ok']:
+                    r.warnings.append('not converged: ' + '; '.join(c['why']))
         if t0 is not None and os.path.getmtime(res_path) < t0 - 2.0:
             r.errors.append('%s is older than the run' % files['residual'])
 
