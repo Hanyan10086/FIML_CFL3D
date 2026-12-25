@@ -210,6 +210,32 @@ patch -p1 < /path/to/FIML/cfl3d_patch/fiml_beta_interface.diff
 补丁是在本课题组使用的 CFL3D 源码上做的。对 NASA 官方的原版 CFL3D，
 上下文不完全一样，可能需要按补丁内容手工合并。
 
+#### 单独编译仓库内的 CFL3D 6.7 基线
+
+[`cfl3d_mzh_version/`](cfl3d_mzh_version/) 来自 `mycfl3d` 的 `windowsv0.1`
+标签（`7b4f176`）。它保留了 Windows 编译支持、MPI 修复和 CFL3D 自带的壁面函数，
+未引入后续新增的壁面模型。
+
+**此版本尚未接入 FIML。** 上面的 β 补丁无法直接应用到这份源码。
+运行反演前，需要先适配 `readkey.F` 和 `twoeqn.F` 中的 β 接口。
+
+以下命令均从本仓库根目录执行。Windows 下先在 x64 开发者命令提示符中加载
+Intel oneAPI 环境，确保已安装 Ninja、MS-MPI SDK 和运行库。
+
+```bat
+cmake -S cfl3d_mzh_version -B cfl3d_mzh_version/build-native -G Ninja -DCMAKE_Fortran_COMPILER=ifx -DCFL3D_MPI_PROVIDER=msmpi -DCFL3D_BUILD_SEQ=ON
+cmake --build cfl3d_mzh_version/build-native --parallel --target cfl3d_seq cfl3d_mpi
+```
+
+Linux 或 WSL 下使用 GNU Fortran 和 Open MPI。
+
+```bash
+cmake -S cfl3d_mzh_version -B cfl3d_mzh_version/build-wsl -G Ninja -DCMAKE_Fortran_COMPILER=mpifort -DCFL3D_BUILD_SEQ=ON
+cmake --build cfl3d_mzh_version/build-wsl --parallel --target cfl3d_seq cfl3d_mpi
+```
+
+串行和 MPI 可执行文件都在对应构建目录的 `bin/` 下。
+
 ### 2. 放置 FIML
 
 把整个仓库放到任意目录，例如 `/opt/FIML_CFL3D/FIML`。在这个目录下运行脚本即可，
@@ -510,6 +536,7 @@ FIML/
 ├── cases/
 │   ├── CBFS/case.yaml       CBFS 的全部配置（带逐行注释）
 │   └── HUMP/case.yaml       驼峰的运行配置
+├── cfl3d_mzh_version/       CFL3D 6.7 基线源码和 CMake 配置（未接入 β 接口）
 ├── cfl3d_patch/
 │   └── fiml_beta_interface.diff   CFL3D 的 β 补丁（readkey.F、twoeqn.F）
 ├── docs/images/             README 用的图

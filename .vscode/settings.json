@@ -1,0 +1,6 @@
+{
+    "files.encoding": "utf8",
+    "files.autoGuessEncoding": false,
+    "cmake.sourceDirectory": "${workspaceFolder}/cfl3d_mzh_version",
+    "cmake.autoDetectSourceDirectory": false
+}

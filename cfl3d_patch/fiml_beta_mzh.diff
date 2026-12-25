@@ -1,0 +1,489 @@
+FIML β 接口，适用于 mycfl3d windowsv0.1 (7b4f176)，CFL3D 6.7
+
+1. 与 FIML 主仓库相同，在 CFL3D 源码根目录用 patch -p1 打补丁。
+   /path/to/CFL3D 指向 cfl3d_mzh_version 的干净副本，/path/to/FIML 指向
+   含 tools/ 和 cases/ 的仓库根目录。仅应用本补丁一次，不叠加 fiml_beta_interface.diff。
+
+    cd /path/to/CFL3D
+    patch -p1 < /path/to/FIML/cfl3d_patch/fiml_beta_mzh.diff
+
+2. 在 Linux 或 WSL 下用本版本的 CMake 编译串行求解器。
+
+    cmake -S . -B build-wsl -G Ninja -DCMAKE_Fortran_COMPILER=gfortran -DCFL3D_BUILD_SEQ=ON -DCFL3D_BUILD_MPI=OFF
+    cmake --build build-wsl --target cfl3d_seq --parallel
+
+3. 在原 case.yaml 的 run 段只替换求解器的绝对路径，保留 < {inp}。
+
+    run:
+      command: "/path/to/CFL3D/build-wsl/bin/cfl3d_seq < {inp}"
+
+   SST-2003 模板使用 IVISC(J,K) = 7, 7。以下关键字放在已有的 > 和 < 之间。
+
+    isst2003 1
+    ifiml 1
+    ifunct 31
+
+4. 准备好原算例模板、网格和观测数据后，照常运行 FIML。
+
+    cd /path/to/FIML
+    python3 tools/fiml_run.py auto cases/CBFS/case.yaml --work runs/CBFS
+
+   也可按原顺序执行 init、prepare、run、observe、analyze。
+   prepare 自动在每个样本目录写 fiml_beta.dat，run 在该目录执行 cfl3d_seq < {inp}。
+   无需额外参数。省略 ifiml 或指定 ifiml 0 时，求解器不读取 β 文件。
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -344,7 +344,7 @@
+ # Reproduces the upstream behaviour of a single shared -module directory
+ # (build/cfl/libs): the module_*.mod files produced by the real libcommon are
+ # reused by the complex build, which is why the complex source list does not
+-# (and upstream does not) list the four module_*.F90 files again.
++# (and upstream does not) list the module_*.F90 files again.
+ set(CMAKE_Fortran_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/mod")
+ 
+ include(CFL3DCompilerSupport)
+--- a/cmake/CFL3DSources.cmake
++++ b/cmake/CFL3DSources.cmake
+@@ -124,12 +124,13 @@
+   sijrate3d.F    foureqn.F      bc2026.F       bc2019.F
+   u_doubleprime.F bc2010.F)
+ 
+-# F90SRC_LIBS: the four Fortran 90 modules. The upstream ar order for
++# F90SRC_LIBS: the shared Fortran modules. The upstream ar order for
+ # libcommon is
+ #   ar ... $(FOBJ_LIBS) $(F90OBJ_LIBS) $(FOBJ_SPEC)
+ # The dependency between modules (module_kwstm needs module_profileout) is
+ # resolved automatically by CMake.
+ set(_cfl3d_libs_f90_names
++  module_fiml.F90
+   module_profileout.F90
+   module_contour.F90
+   module_kwstm.F90
+@@ -140,7 +141,7 @@
+ 
+ # The only difference of the complex libcommon compared to the real one:
+ #   FSRC_LIBS in build/cflcmplx/libs/makefile has one extra file
+-#   histout_img.F, and it does NOT contain the four module_*.F90 files
++#   histout_img.F, and it does NOT contain the module_*.F90 files
+ #   (they reuse the .mod files produced by the real build, because upstream
+ #   lets every target share one and the same -module directory).
+ set(_cfl3d_libs_cmplx_extra_names histout_img.F)
+--- a/cmake/CFL3DTargets.cmake
++++ b/cmake/CFL3DTargets.cmake
+@@ -140,7 +140,7 @@
+ if(CFL3D_BUILD_SEQ OR CFL3D_BUILD_MPI OR CFL3D_BUILD_CFLCMPLX OR CFL3D_BUILD_PRECFL3D)
+   add_library(cfl3d_common STATIC
+     ${CFL3D_LIBS_SRCS}
+-    ${CFL3D_LIBS_F90_SRCS}     # the 4 module_*.F90, ordering handled by CMake
++    ${CFL3D_LIBS_F90_SRCS}     # module_*.F90, ordering handled by CMake
+     ${CFL3D_LIBS_SPEC_SRCS})   # addx.F
+   set_target_properties(cfl3d_common PROPERTIES OUTPUT_NAME common)
+   cfl3d_configure_target(cfl3d_common)
+@@ -149,12 +149,12 @@
+ 
+ # ---- 2.2 complex libcommon.a ( EXEC_CFLCMPLXLIBS / Zcmplxlibs ) ----
+ #
+-# Source list = real one + histout_img.F, and it does NOT contain the four
++# Source list = real one + histout_img.F, and it does NOT contain the
+ # module_*.F90 files. This is not an omission but upstream design: both
+ # construction directories share one -module directory (build/cfl/libs), so
+ # the complex build reuses the .mod files produced by the real build. Here the
+ # two targets likewise share CMAKE_Fortran_MODULE_DIRECTORY, and
+-# add_dependencies guarantees that the real build finishes first.
++# the link dependency lets CMake order the Fortran module builds.
+ #
+ # Built only with CFL3D_BUILD_CFLCMPLX=ON: its two consumers are
+ # cfl3dcmplx_seq / cfl3dcmplx_mpi, so with the switch OFF the whole complex
+@@ -166,7 +166,7 @@
+     ${CFL3D_LIBS_SPEC_SRCS})
+   set_target_properties(cfl3d_common_cmplx PROPERTIES OUTPUT_NAME common_cmplx)
+   cfl3d_configure_target(cfl3d_common_cmplx CMPLX)
+-  add_dependencies(cfl3d_common_cmplx cfl3d_common)
++  target_link_libraries(cfl3d_common_cmplx PRIVATE cfl3d_common)
+ endif()
+ 
+ #=============================================================================
+@@ -178,9 +178,8 @@
+ #        pointers.o : module_kwstm.o
+ #        mgbl.o     : module_kwstm.o
+ #        setup.o    : module_kwstm.o
+-#    In CMake those modules are produced by another target, so
+-#    add_dependencies is used consistently to enforce "libcommon first, then
+-#    libdist".
++#    Link to libcommon so Ninja tracks the actual .mod prerequisites,
++#    including module_fiml in mgbl.F and trnsfr_vals.F.
+ #
+ #    Each of the four copies has exactly one consumer (one of the four cfl3d
+ #    main programs) and is therefore built only when that consumer is on:
+@@ -196,7 +195,7 @@
+   add_library(cfl3d_dist_seq STATIC ${CFL3D_DIST_SRCS})
+   set_target_properties(cfl3d_dist_seq PROPERTIES OUTPUT_NAME dist_seq)
+   cfl3d_configure_target(cfl3d_dist_seq)
+-  add_dependencies(cfl3d_dist_seq cfl3d_common)
++  target_link_libraries(cfl3d_dist_seq PRIVATE cfl3d_common)
+ endif()
+ 
+ # ---- 3.2 parallel, real ( Zmpi ) -- cfl3d_mpi only ----
+@@ -204,7 +203,7 @@
+   add_library(cfl3d_dist_mpi STATIC ${CFL3D_DIST_SRCS})
+   set_target_properties(cfl3d_dist_mpi PROPERTIES OUTPUT_NAME dist_mpi)
+   cfl3d_configure_target(cfl3d_dist_mpi MPI)
+-  add_dependencies(cfl3d_dist_mpi cfl3d_common)
++  target_link_libraries(cfl3d_dist_mpi PRIVATE cfl3d_common)
+ endif()
+ 
+ # ---- 3.3 sequential, complex ( Zcmplxseq ) -- cfl3dcmplx_seq only ----
+@@ -212,7 +211,7 @@
+   add_library(cfl3d_dist_cmplx_seq STATIC ${CFL3D_DIST_SRCS})
+   set_target_properties(cfl3d_dist_cmplx_seq PROPERTIES OUTPUT_NAME dist_cmplx_seq)
+   cfl3d_configure_target(cfl3d_dist_cmplx_seq CMPLX)
+-  add_dependencies(cfl3d_dist_cmplx_seq cfl3d_common_cmplx cfl3d_common)
++  target_link_libraries(cfl3d_dist_cmplx_seq PRIVATE cfl3d_common_cmplx cfl3d_common)
+ endif()
+ 
+ # ---- 3.4 parallel, complex ( Zcmplxmpi ) -- cfl3dcmplx_mpi only ----
+@@ -220,7 +219,7 @@
+   add_library(cfl3d_dist_cmplx_mpi STATIC ${CFL3D_DIST_SRCS})
+   set_target_properties(cfl3d_dist_cmplx_mpi PROPERTIES OUTPUT_NAME dist_cmplx_mpi)
+   cfl3d_configure_target(cfl3d_dist_cmplx_mpi MPI CMPLX)
+-  add_dependencies(cfl3d_dist_cmplx_mpi cfl3d_common_cmplx cfl3d_common)
++  target_link_libraries(cfl3d_dist_cmplx_mpi PRIVATE cfl3d_common_cmplx cfl3d_common)
+ endif()
+ 
+ #=============================================================================
+@@ -257,7 +256,7 @@
+ # ---- 4.3 cfl3dcmplx_seq ----
+ #
+ # The real cfl3d_common is linked in at the end: the complex libcommon does
+-# not contain the four module_*.F90 files (see 2.2), while qout/pointers/
++# not contain the module_*.F90 files (see 2.2), while qout/pointers/
+ # mgbl/setup in libdist need those module implementations (kws_plot /
+ # kws_get_nummem / kws_init). The upstream make system is missing this link
+ # (same situation as precfl3d missing libcommon); it is fixed here by relying
+--- a/source/cfl3d/dist/mgbl.F
++++ b/source/cfl3d/dist/mgbl.F
+@@ -73,6 +73,7 @@
+      .                maxsegdg,nmaster,aehist,timekeep,xorgae0,yorgae0,
+      .                zorgae0,icouple,nblelst,iskmax,jskmax,kskmax,ue,
+      .                irdrea)
++      use module_fiml, only: ifiml, fiml_blocks, rdfiml
+ #   ifdef CMPLX
+ #   else
+       use module_kwstm, only:kws_get_nummem
+@@ -107,6 +108,12 @@
+ #      endif
+ #   endif
+       dimension istat(MPI_STATUS_SIZE)
++      logical has_beta(maxbl)
++#   ifdef DBLE_PRECSN
++      integer, parameter :: mpi_beta_type = MPI_DOUBLE_PRECISION
++#   else
++      integer, parameter :: mpi_beta_type = MPI_REAL
++#   endif
+ #endif
+ c
+       character*80 grid,plt3dg,plt3dq,output,residual,turbres,blomx,
+@@ -114,6 +121,7 @@
+      .             subres,subtur,grdmov,alphahist,errfile,preout,
+      .             aeinp,aeout,sdhist,avgg,avgq
+       character*50 string
++      character*120 fiml_error
+       character*80 bcfiles(mxbcfil)
+       character*120 bou(ibufdim,nbuf)
+ c
+@@ -265,6 +273,7 @@
+      .        idiag(3),nitfo,iflagts,iflim(3),nres,levelb(5),mgflag,
+      .        iconsf,mseq,ncyc1(5),levelt(5),nitfo1(5),ngam,nsm(5),iipv
+       common /maxiv/ ivmx
++      common /key/ nkey
+       common /sklton/ isklton
+       common /unst/ time,cfltau,ntstep,ita,iunst,cfltau0,cfltauMax
+       common /moov/movie,nframes,icall1,lhdr,icoarsemovie,i2dmovie
+@@ -572,6 +581,49 @@
+       work(1:nvalsr) = 0.0
+       iwork(1:nvalsi) = 0
+ #endif
++c
++c     FIML beta: read once on the host. Only the owner of each
++c     corrected block needs its field during the solution.
++      if (ifiml.eq.1) then
++         allocate(fiml_blocks(maxbl))
++         if (myid.eq.myhost) then
++            if (ivmx.ne.7) then
++               fiml_error = 'ifiml=1 requires SST (ivisc=7)'
++            else
++               call rdfiml(nblg(1:ngrid),jdimg,kdimg,idimg,
++     .                     fiml_error)
++            end if
++            if (fiml_error.ne.' ') then
++               write(11,'(2a)') ' ERROR: fiml_beta.dat: ',
++     .                         trim(fiml_error)
++               call termn8(myid,-1,ibufdim,nbuf,bou,nou)
++            end if
++         end if
++#if defined DIST_MPI
++         if (myid.eq.myhost) then
++            do nbl=1,maxbl
++               has_beta(nbl)=allocated(fiml_blocks(nbl)%beta)
++            end do
++         end if
++         call MPI_Bcast(has_beta,maxbl,MPI_LOGICAL,myhost,
++     .                  mycomm,ierr)
++         do nbl=1,maxbl
++            if (.not.has_beta(nbl)) cycle
++            jc=jdimg(nbl)-1
++            kc=kdimg(nbl)-1
++            ic=idimg(nbl)-1
++            if (myid.eq.myhost) then
++               call MPI_Send(fiml_blocks(nbl)%beta,jc*kc*ic,
++     .              mpi_beta_type,mblk2nd(nbl),87,mycomm,ierr)
++               deallocate(fiml_blocks(nbl)%beta)
++            else if (myid.eq.mblk2nd(nbl)) then
++               allocate(fiml_blocks(nbl)%beta(jc,kc,ic))
++               call MPI_Recv(fiml_blocks(nbl)%beta,jc*kc*ic,
++     .              mpi_beta_type,myhost,87,mycomm,istat,ierr)
++            end if
++         end do
++#endif
++      end if
+ c
+ c***********************************************************************
+ c     compute starting locations for arrays and print out block to
+--- a/source/cfl3d/dist/trnsfr_vals.F
++++ b/source/cfl3d/dist/trnsfr_vals.F
+@@ -47,6 +47,7 @@
+      .                       nbuf,ibufdim,iskip,jskip,kskip,nsegdfrm,
+      .                       idfrmseg,iaesurf,maxsegdg,xorgae0,yorgae0,
+      .                       zorgae0,icouple,iprnsurf)
++      use module_fiml, only: ifiml
+ c
+ c     $Id$
+ c
+@@ -600,6 +601,7 @@
+          work(nlast+180)= i_qcr2013
+          work(nlast+181)= i_qcr2013v
+          work(nlast+182)= i_yapterm
++         work(nlast+183)= ifiml
+          nlast = nlast+nkey
+       end if
+ c
+@@ -962,6 +964,7 @@
+          i_qcr2013 = int(work(nlast+180))
+          i_qcr2013v = int(work(nlast+181))
+          i_yapterm = int(work(nlast+182))
++         ifiml = int(work(nlast+183))
+       end if
+ c
+ c**************************
+--- /dev/null
++++ b/source/cfl3d/libs/module_fiml.F90
+@@ -0,0 +1,92 @@
++! FIML beta interface for CFL3D 6.7. The field is real even in a complex build.
++module module_fiml
++  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
++  implicit none
++  private
++  public :: ifiml, fiml_blocks, rdfiml
++
++  integer :: ifiml = 0
++  type :: fiml_block
++    real, allocatable :: beta(:,:,:)
++  end type
++  type(fiml_block), allocatable :: fiml_blocks(:)
++
++contains
++
++  ! Called once on the host, after CFL3D has assigned the fine block numbers.
++  ! Input from fiml/beta_io.py: nblk, then (nb,jc,kc,ic) and jc*kc*ic
++  ! values per block. A missing block has no array and retains beta = 1.
++  subroutine rdfiml(fine, jd, kd, id, error)
++    integer, intent(in) :: fine(:), jd(:), kd(:), id(:)
++    character(*), intent(out) :: error
++    integer :: unit, ios, nblk, n, nb, jc, kc, ic, ntot
++    real :: bmin, bmax, extra
++
++    error = ''
++    open(newunit=unit, file='fiml_beta.dat', status='old', action='read', iostat=ios)
++    if (ios /= 0) then
++      error = 'cannot open fiml_beta.dat'
++      return
++    end if
++
++    nblk = 0
++    read(unit, *, iostat=ios) nblk
++    if (ios /= 0 .or. nblk < 1 .or. nblk > size(fine)) then
++      error = 'bad block count'
++      goto 900
++    end if
++    ntot = 0
++    bmin = huge(bmin)
++    bmax = 0.0
++    do n = 1, nblk
++      nb = 0
++      jc = 0
++      kc = 0
++      ic = 0
++      read(unit, *, iostat=ios) nb, jc, kc, ic
++      if (ios /= 0 .or. .not. any(fine == nb)) then
++        write(error,'(a,i0)') 'invalid fine block header at entry ', n
++        goto 900
++      end if
++      if (allocated(fiml_blocks(nb)%beta)) then
++        write(error,'(a,i0)') 'duplicate block ', nb
++        goto 900
++      end if
++      if (jc /= jd(nb)-1 .or. kc /= kd(nb)-1 .or. ic /= id(nb)-1) then
++        write(error,'(a,i0,a,3(1x,i0),a,3(1x,i0))') 'block ', nb, ' has cells', &
++          jc, kc, ic, ' but the grid has', jd(nb)-1, kd(nb)-1, id(nb)-1
++        goto 900
++      end if
++      allocate(fiml_blocks(nb)%beta(jc,kc,ic))
++      associate (beta => fiml_blocks(nb)%beta)
++        ! Fortran array input varies j fastest, followed by k, then i.
++        beta = 0.0
++        read(unit, *, iostat=ios) beta
++        if (ios /= 0) then
++          write(error,'(a,i0)') 'missing or invalid values in block ', nb
++          goto 900
++        end if
++        if (.not. all(ieee_is_finite(beta))) then
++          write(error,'(a,i0)') 'non-finite beta in block ', nb
++          goto 900
++        end if
++        if (any(beta <= 0.0)) then
++          write(error,'(a,i0)') 'beta must be positive in block ', nb
++          goto 900
++        end if
++        bmin = min(bmin, minval(beta))
++        bmax = max(bmax, maxval(beta))
++        ntot = ntot + size(beta)
++      end associate
++    end do
++    read(unit, *, iostat=ios) extra
++    if (.not. is_iostat_end(ios)) then
++      error = 'extra data after the last block'
++      goto 900
++    end if
++    ! Keep this line compatible with fiml.runner.check_run.
++    write(11,'(a,i5,a,i10,a,2f10.5)') '  fiml_beta.dat read (ifiml=1):', &
++      nblk, ' block(s),', ntot, ' values, beta min/max =', bmin, bmax
++900 close(unit)
++  end subroutine rdfiml
++end module module_fiml
+--- a/source/cfl3d/libs/readkey.F
++++ b/source/cfl3d/libs/readkey.F
+@@ -22,6 +22,7 @@
+ c
+       subroutine readkey(ititr,myid,ibufdim,nbuf,bou,nou,iunit11,
+      .                   ierrflg)
++      use module_fiml, only: ifiml
+ c
+ c     $Id$
+ c
+@@ -1020,6 +1021,10 @@
+ c   i_yapterm=1 adds Yap-like term to get rid of backbending in RSM
+       i_yapterm=0
+       nkey     = nkey + 1
++c
++c     FIML beta: enable cell-wise SST omega destruction correction.
++      ifiml = 0
++      nkey = nkey + 1
+ c
+ c*********************************************
+ c     check for keyword-driven inputs
+@@ -2049,6 +2054,15 @@
+          lc2 = lc2 +1
+          read(inpstr(lc2:lcl),*) i_yapterm
+ c
++      else if (inpstr(lc1:lc2).eq.'ifiml') then
++         lc2 = lc2 +1
++         read(inpstr(lc2:lcl),*,iostat=ios) ifiml
++         if (ios.ne.0 .or. (ifiml.ne.0 .and. ifiml.ne.1)) then
++            nou(1) = min(nou(1)+1,ibufdim)
++            write(bou(nou(1),1),'(a)') 'ERROR: ifiml must be 0 or 1'
++            call termn8(myid,ierrflg,ibufdim,nbuf,bou,nou)
++         end if
++c
+       else
+ c
+          if (iunit11.gt.0) then
+--- a/source/cfl3d/libs/twoeqn.F
++++ b/source/cfl3d/libs/twoeqn.F
+@@ -36,6 +36,7 @@
+      + dw2dj,dw2dk,dw2di,dw3dj,dw3dk,dw3di,drdj,drdk,drdi,
+      + dpdj,dpdk,dpdi,
+      + w1,w2,w3,srce,vx,xlscale,fdsav,nummem,iccnum)
++      use module_fiml, only: ifiml, fiml_blocks
+ c
+ c     $Id$
+ c
+@@ -51,6 +52,8 @@
+ #   endif
+ c
+       character*120 bou(ibufdim,nbuf)
++      logical fiml_active
++      allocatable :: fwsav(:,:,:)
+ c
+       dimension nou(nbuf)
+       common /des/ cdes,ides,cddes
+@@ -2388,6 +2391,9 @@
+         enddo
+       end if
+ c  Source terms for k-omega (Wilcox & SST):
++      fiml_active = .false.
++      if (ifiml.eq.1) fiml_active=allocated(fiml_blocks(nbl)%beta)
++      if (fiml_active) allocate(fwsav(jdim-1,kdim-1,idim-1))
+       if (ivmx .eq. 6 .or. ivmx .eq. 7) then
+         pklimtermset=pklimterm
+         if (isst2003 .eq. 1) pklimtermset=10.
+@@ -2557,7 +2563,15 @@
+               else
+                 pw=alp*pk*q(j,k,i,1)/vist3d(j,k,i)*w06mult
+               end if
+-              dw=f5*f4*re*betax*turre(j,k,i,1)**2
++c             FIML beta: use the same multiplier for destruction
++c             and its implicit derivative (interior, K0 and KDIM).
++c             Leave production, cross diffusion and keepambient alone.
++              if (fiml_active) then
++                fwsav(j,k,i)=f5*f4*fiml_blocks(nbl)%beta(j,k,i)
++                dw=fwsav(j,k,i)*re*betax*turre(j,k,i,1)**2
++              else
++                dw=f5*f4*re*betax*turre(j,k,i,1)**2
++              end if
+               rhside(j,k,i,1)=rhside(j,k,i,1)+cutoff*pw-dw
+      +           +(1.-blend(j,k,i))*damp1(j,k,i)
+               rhside(j,k,i,2)=rhside(j,k,i,2)+cutoff*pklimit-dk
+@@ -3557,6 +3571,7 @@
+               else if (ivmx .eq. 7) then
+                 cmuc=  blend(j,k,i)*cmuc1 + (1.-blend(j,k,i))*cmuc2
+                 betax= blend(j,k,i)*beta1 + (1.-blend(j,k,i))*beta2
++                if (fiml_active) betax=betax*fwsav(j,k,i)
+                 cyadd= 2.*re*betax*turre(j,k,i,1) +
+      +                 ccabs(damp1(j,k,i))/turre(j,k,i,1)
+                 cy2add=re*cmuc*turre(j,k,i,1)
+@@ -3695,6 +3710,7 @@
+               else if (ivmx .eq. 7) then
+                 cmuc=  blend(j,k,i)*cmuc1 + (1.-blend(j,k,i))*cmuc2
+                 betax= blend(j,k,i)*beta1 + (1.-blend(j,k,i))*beta2
++                if (fiml_active) betax=betax*fwsav(j,k,i)
+                 cyadd= 2.*re*betax*turre(j,k,i,1) +
+      +                 ccabs(damp1(j,k,i))/turre(j,k,i,1)
+                 cy2add=re*cmuc*turre(j,k,i,1)
+@@ -3831,6 +3847,7 @@
+               else if (ivmx .eq. 7) then
+                 cmuc=  blend(j,k,i)*cmuc1 + (1.-blend(j,k,i))*cmuc2
+                 betax= blend(j,k,i)*beta1 + (1.-blend(j,k,i))*beta2
++                if (fiml_active) betax=betax*fwsav(j,k,i)
+                 cyadd= 2.*re*betax*turre(j,k,i,1) +
+      +                 ccabs(damp1(j,k,i))/turre(j,k,i,1)
+                 cy2add=re*cmuc*turre(j,k,i,1)
+@@ -3904,6 +3921,8 @@
+             enddo
+           enddo
+         enddo
++c
++      if (fiml_active) deallocate(fwsav)
+ c
+ c    Implicit F_xi_xi viscous terms.  Do over all i's
+         do i=1,idim-1
